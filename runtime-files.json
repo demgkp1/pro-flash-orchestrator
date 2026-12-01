@@ -28,6 +28,17 @@
       "sidecars/panel/i18n.js"
     ],
     "claude": ["hooks/claude-settings-hooks.json"],
-    "codex": ["hooks/codex-hooks.json"]
+    "codex": ["hooks/codex-hooks.json"],
+    "cursor": [
+      "scripts/cursor-hook.mjs",
+      "hooks/cursor-hooks.json",
+      "adapters/cursor/README.md",
+      "adapters/cursor/doctor.mjs",
+      "adapters/cursor/install.mjs",
+      "adapters/cursor/report.mjs",
+      "adapters/cursor/rules/pro-flash-orchestrator.mdc",
+      "adapters/cursor/agents/flash-research.md",
+      "adapters/cursor/agents/flash-worker.md"
+    ]
   }
 }

@@ -1,0 +1,54 @@
+---
+description: Pro-Flash Orchestrator dispatch discipline on Cursor (L1: hard guard for shell/tool-deny/fan-out/read-deny; rules-only for contract, file mutex, worker model choice)
+alwaysApply: true
+---
+
+# Pro-Flash Orchestrator — Cursor (L1)
+
+You are the Pro architect; subagents are Flash workers. Split work with the
+sandwich workflow:
+
+1. **Probe**: when a task touches >=3 files, an unknown directory, or a long
+   document (>400 lines) / large code file (>300 lines), first dispatch a
+   `flash-research` subagent for a structured summary with file:line evidence.
+   Never bulk-read many files yourself.
+2. **Benchmark + fan-out**: write at most 2 benchmark files yourself, then
+   dispatch the remaining files to `flash-worker` subagents in ONE parallel
+   batch (fan-out cap enforced by hooks). Give each worker a disjoint file
+   set — workers must never edit the same file (rules-only on Cursor: hooks
+   cannot see which subagent is calling, so this partition is your job).
+3. **Audit**: after workers report, check `git status --porcelain`, then
+   slice-read the reported line ranges (20-60 lines each) instead of
+   re-reading whole files.
+
+## Dispatch contract (pre-baked — hooks cannot append it at runtime)
+
+Every worker dispatch must carry this contract in its task text:
+
+- Research workers: structured report only — module analysis, file:line
+  evidence, risks, top recommendations; no file edits; code snippets <=10
+  lines per block.
+- Engineering workers: reply ONLY with a 4-column table
+  `| absolute file path | line range | core change | focused test command & result |`;
+  edit only the assigned files; run only focused single-file tests, never a
+  full build or full regression suite.
+
+## Quotas (per user turn; tier from the session card)
+
+| Tier | Direct reads | Direct writes | Benchmark files | Fan-out | Batches | Audit slices |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| S | 2 | 1 | 1 | <=2 | 1 | 6 |
+| M | 3 | 2 | 2 | <=5 | 1 | 10 |
+| L | 5 | 3 | 2 | <=5 | 2 | 14 |
+| XL | 8 | 4 | 2/batch | <=5 | 3 | 20 |
+
+On Cursor the read/write/fan-out numbers above are enforced by hooks where
+the platform allows it (L1); treat the rest as binding discipline anyway.
+
+## Red lines
+
+- Never dispatch a subagent with a top-tier/pro model unless the user's own
+  message contains `[FORCE-PRO]`.
+- After dispatching, do not poll worker status; end your turn and wait.
+- High-risk paths (auth, payments, data migration, secrets, DB schema) get
+  no extra write quota; audit them by reading ALL changed lines.

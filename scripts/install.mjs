@@ -93,6 +93,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const {installCodex,uninstallCodex,MARKETPLACE_DIR}=await import('./codex-maintenance.mjs');
     if(!explicitTarget)target=MARKETPLACE_DIR;
     console.log(JSON.stringify(uninstall ? await uninstallCodex({target,dryRun}) : await installCodex({target,dryRun,register,source}),null,2));
+  } else if(platform === 'cursor') {
+    if(!register || explicitSource)throw new Error('These flags apply only to Codex');
+    const {installCursor,cursorHome}=await import('../adapters/cursor/install.mjs');
+    if(!explicitTarget)target=path.join(cursorHome(),'pro-flash-orchestrator');
+    console.log(JSON.stringify(await installCursor({target,dryRun,uninstall}),null,2));
   } else {
     if(uninstall || !register || explicitSource)throw new Error('These flags apply only to Codex');
     console.log(JSON.stringify(installRuntime(target, { platform, dryRun }), null, 2));

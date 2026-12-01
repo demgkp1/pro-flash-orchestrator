@@ -42,7 +42,7 @@ function parseArgs(argv) {
       opts.worktree = true;
     } else if (arg === '--platform') {
       opts.platform=String(argv[++i] || '');
-      if(!['antigravity','codex','all'].includes(opts.platform))throw new Error('Unsupported package platform');
+      if(!['antigravity','codex','cursor','all'].includes(opts.platform))throw new Error('Unsupported package platform');
     } else if (arg === '--runtime') {
       opts.runtime = true;
     } else if (arg === '--source') {

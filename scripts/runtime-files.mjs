@@ -28,7 +28,7 @@ export function readProjectFile(file, { worktree = true, ref = 'HEAD' } = {}) {
 
 export function runtimeEntries({ platform = 'all', ...source } = {}) {
   const spec = JSON.parse(readProjectFile('runtime-files.json', source).toString('utf8'));
-  if (!Array.isArray(spec.files) || !['antigravity', 'claude', 'codex', 'all'].includes(platform)) {
+  if (!Array.isArray(spec.files) || !['antigravity', 'claude', 'codex', 'cursor', 'all'].includes(platform)) {
     throw new Error('Invalid runtime manifest or platform');
   }
   const files = [...spec.files];

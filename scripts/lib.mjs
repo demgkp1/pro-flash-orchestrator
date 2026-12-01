@@ -22,6 +22,7 @@ export const STATE_DIR = explicitStateDir
   ? path.resolve(explicitStateDir)
   : process.env.PLUGIN_DATA ? path.resolve(process.env.PLUGIN_DATA)
   : process.env.PRO_HARNESS === 'codex' ? path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'plugin-data', 'pro-flash-orchestrator')
+  : process.env.PRO_HARNESS === 'cursor' ? path.join(process.env.CURSOR_HOME || path.join(os.homedir(), '.cursor'), 'plugin-data', 'pro-flash-orchestrator')
   : path.join(PLUGIN_DIR, '.state');
 // PLUGIN_DATA is not reliably shared with sidecars. This per-user AGY data
 // location survives install replacement and works with a read-only plugin.
@@ -955,7 +956,47 @@ function normalizeCursorPayload(raw, harness) {
 
   if (!raw.toolCall) {
     const event = String(raw.hook_event_name || '');
-    if (event === 'beforeShellExecution' || event === 'beforeMCPExecution') {
+    if (event === 'preToolUse') {
+      // Generic tool gate: tool_name/tool_input mirror the Claude-Codex shape.
+      const rawTool = String(raw.tool_name || '');
+      if (raw._rawToolName === undefined) raw._rawToolName = rawTool;
+      const input = raw.tool_input && typeof raw.tool_input === 'object' ? raw.tool_input : {};
+      raw._rawToolInput = { ...input };
+      const lower = rawTool.toLowerCase();
+      if (lower.includes('shell') || lower === 'bash' || lower.includes('exec')) {
+        const cmd = splitArgsCommand(input.command || input.cmd || '');
+        raw.toolCall = { name: 'run_command', args: { ...input, CommandLine: cmd } };
+      } else if (lower.includes('read')) {
+        const filePath = input.file_path || input.path || input.AbsolutePath || '';
+        const args = { ...input, ...(filePath ? { AbsolutePath: filePath, Path: filePath, filePath } : {}) };
+        if (input.offset !== undefined || input.limit !== undefined) {
+          const startLine = Number(input.offset || 1);
+          if (Number.isFinite(startLine)) {
+            args.StartLine = startLine;
+            if (input.limit !== undefined && input.limit !== null && Number(input.limit) > 0) {
+              args.EndLine = startLine + Number(input.limit) - 1;
+            }
+          }
+        }
+        raw.toolCall = { name: 'read_file', args };
+      } else if (lower.includes('write') || lower.includes('edit') || lower.includes('patch')) {
+        const patchPaths = lower.includes('patch') ? extractApplyPatchPaths(input) : [];
+        if (patchPaths.length > 0) raw._patchPaths = patchPaths;
+        const targetPath = patchPaths[0] || input.file_path || input.path || input.AbsolutePath || '';
+        raw.toolCall = { name: 'write_file', args: { ...input, ...(targetPath ? { Path: targetPath } : {}) } };
+      } else if (lower.includes('task') || lower.includes('subagent') || lower.includes('agent')) {
+        const subType = String(input.subagent_type || input.agent_type || 'self').toLowerCase();
+        const typeName = subType.includes('explore') || subType.includes('research') || subType.includes('plan')
+          ? 'research' : 'self';
+        const prompt = input.prompt !== undefined ? input.prompt
+          : input.task !== undefined ? input.task
+            : input.message !== undefined ? input.message : input.description || '';
+        raw.toolCall = {
+          name: 'invoke_subagent',
+          args: { ...input, TypeName: typeName, Model: input.model || 'inherit', Prompt: String(prompt || '') },
+        };
+      }
+    } else if (event === 'beforeShellExecution' || event === 'beforeMCPExecution') {
       const cmd = typeof raw.command === 'string' ? raw.command
         : splitArgsCommand(raw.command || raw.tool_input?.command || '');
       raw.toolCall = { name: 'run_command', args: { ...raw._rawToolInput, CommandLine: cmd } };
