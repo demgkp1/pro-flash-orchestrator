@@ -48,7 +48,7 @@ AGY 非子代理主模型为 Flash 时启用 `flash-main-relaxed`：普通读取
 
 ## 3. 标准派单模板
 
-> **跨平台等价调用**：Antigravity: `invoke_subagent(Model="flash")`（自动路由时 `Hydrogen` 主会话使用 `Model="inherit"`，其他主会话默认 `flash`） / Claude Code: `Agent` 或 `Task(model="haiku")` / Codex CLI: `spawn_agent(model="gpt-5-mini")`（Hook 自动归一化各平台工具并注入对应轻量模型与契约）。
+> **跨平台等价调用**：Antigravity: `invoke_subagent(Model="flash")`（自动路由时 `Hydrogen` 主会话使用 `Model="inherit"`，其他主会话默认 `flash`） / Claude Code: `Agent` 或 `Task(model="haiku")` / Codex CLI: `spawn_agent(model="gpt-5-mini")`（Hook 自动归一化各平台工具并注入对应轻量模型与契约）。Cursor: Task 子代理（`flash-research` / `flash-worker`，L1 混合等级：`subagentStart` 拦截扇出，契约预置于 `.cursor/agents/` 与 rules，不由 Hook 注入）。
 
 ### 探路调研（`TypeName="research"`, `Model="flash"`，自动路由时 `Hydrogen` 主会话用 `Model="inherit"`，由 Hook 自动路由）
 ```text

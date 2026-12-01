@@ -1,12 +1,12 @@
 # Pro-Flash Orchestrator
 
-A lifecycle-hook orchestration engine for Google Antigravity, with an independently packaged Codex adapter and Claude Code hook template.
+A lifecycle-hook orchestration engine for Google Antigravity, with an independently packaged Codex adapter, a Claude Code hook template, a Cursor adapter (L1), and a generic Skill pack for other agents (L0).
 
 Designed for universal software engineering, code review, bug diagnosis, refactoring, and document exploration. It keeps the flagship model (Pro) focused on architectural decisions and benchmark implementations while offloading exploration, peripheral expansion, and tests to a lightweight worker (Flash / Hydrogen) via deterministic physical hooks.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/Version-v0.8.1-blue.svg)](https://github.com/demgkp1/pro-flash-orchestrator)
-[![Platform](https://img.shields.io/badge/Platform-Antigravity%20%7C%20Codex%20%7C%20Claude%20Code-lightgrey.svg)](#multi-platform-support--acceptance-status)
+[![Platform](https://img.shields.io/badge/Platform-Antigravity%20%7C%20Codex%20%7C%20Claude%20Code%20%7C%20Cursor-lightgrey.svg)](#multi-platform-support--acceptance-status)
 [![Tests (v0.7.6)](https://img.shields.io/badge/Doctor%20v0.7.6-117%2F117%20Passed-green.svg)](#diagnostics--tests)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
@@ -201,11 +201,18 @@ Set mode in `.state/mode.json` (`{ "mode": "enforce" | "shadow" | "off" }`, prot
 
 ## Multi-Platform Support & Acceptance Status
 
-| Platform | Status | Notes |
-| :--- | :--- | :--- |
-| **Google Antigravity** | **Primary (Full Support)** | Production-verified lifecycle hooks, AGY `v1.5.11+` tier routing, Audit slice budget, and Git-free `update.mjs`. |
-| **OpenAI Codex CLI** | **Staged Native Acceptance** | Independently packaged (`pro-flash-orchestrator-codex-v0.8.1.zip`). Six user-native hooks have been reviewed as trusted and desktop `PreToolUse` observed, but full native guard coverage and end-to-end native worker dispatch remain pending. **Not claimed as fully live-usable.** See [Codex acceptance evidence](docs/codex-acceptance-v0.5.2.md). |
-| **Claude Code** | **Template Only** | Hook template provided in `hooks/claude-settings-hooks.json`; not live-validated. |
+Capability levels (see `docs/v0.9.0-design.md` §3): **L2** = lifecycle hooks
+can intercept/rewrite tool calls (hard guard); **L1** = hooks cover part of
+the surface, the rest is rules; **L0** = rules/skills injection only (soft
+constraints, no interception — never marketed as guarding).
+
+| Platform | Level | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| **Google Antigravity** | **L2** | **Primary (Full Support)** | Production-verified lifecycle hooks, AGY `v1.5.11+` tier routing, Audit slice budget, and Git-free `update.mjs`. |
+| **OpenAI Codex CLI** | **L2** | **Staged Native Acceptance** | Independently packaged (`pro-flash-orchestrator-codex-v0.8.1.zip`). Six user-native hooks have been reviewed as trusted and desktop `PreToolUse` observed, but full native guard coverage and end-to-end native worker dispatch remain pending. **Not claimed as fully live-usable.** See [Codex acceptance evidence](docs/codex-acceptance-v0.5.2.md). |
+| **Claude Code** | **L2** | **Template Only** | Hook template provided in `hooks/claude-settings-hooks.json`; not live-validated. |
+| **Cursor** | **L1** | **Adapter included** | Hooks hard-guard shell commands, tool-call deny, subagent fan-out and oversized reads; the dispatch contract, same-batch file mutex and worker model choice are rules-only (no subagent identity in hook payloads). Probe and grading: [docs/cursor-capabilities.md](docs/cursor-capabilities.md). |
+| **Other agents (Copilot, etc.)** | **L0** | **Generic Skill pack** | Platform-neutral Agent Skills package in [`skill-pack/`](skill-pack/) — workflow, tier quotas and contracts as soft constraints only. |
 
 ### Codex Standalone Setup
 
@@ -223,6 +230,20 @@ node doctor.mjs
 ```
 
 From the source repository root, the equivalent local command is `node scripts/install.mjs --platform codex --local`. Git preflight failures preserve the old deployment; there is no silent local fallback. Native UI upgrades remain unvalidated.
+
+### Cursor Setup (L1)
+
+```bash
+node scripts/install.mjs --platform cursor           # user-level install into ~/.cursor
+node adapters/cursor/doctor.mjs                      # self-check
+node scripts/install.mjs --platform cursor --uninstall
+```
+
+Installs the runtime into `~/.cursor/pro-flash-orchestrator`, merges hook
+registrations into `~/.cursor/hooks.json` (foreign hooks preserved), and
+copies the rule + subagent definitions into `~/.cursor/rules/` and
+`~/.cursor/agents/`. See [adapters/cursor/README.md](adapters/cursor/README.md)
+for exactly what is hard-guarded vs rules-only.
 
 Review and trust the six Pro-Flash entries in desktop **Settings > Hooks** or CLI `/hooks`, configure the worker/provider in `CODEX_HOME/plugin-data/pro-flash-orchestrator/config.json`, then verify:
 

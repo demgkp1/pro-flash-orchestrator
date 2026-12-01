@@ -30,6 +30,19 @@ node "{{MAINTENANCE_DIR}}/scripts/install.mjs" --target "{{INSTALL_DIR}}"
 
 部署只复制运行文件，保留安装目录中的 `.state/`。`.state/mode.json` 为用户配置，由用户手动编辑；默认模式为 `enforce`，也支持 `shadow` 与 `off`。
 
+## Cursor 安装（L1，v0.9.0 新增）
+
+Cursor 为 L1 混合等级：Shell 命令、工具调用 deny、子代理扇出与大文件读取由 Hook 硬守门，派单契约、同批文件互斥与 Worker 模型选择为规则约束（定级依据见维护工程 `docs/cursor-capabilities.md`）。Codex / Claude 的安装说明保持不变（见各自适配器文档）。
+
+```powershell
+node "{{MAINTENANCE_DIR}}/scripts/install.mjs" --platform cursor
+node "{{MAINTENANCE_DIR}}/adapters/cursor/doctor.mjs"
+```
+
+安装内容：运行时复制到 `~/.cursor/pro-flash-orchestrator`；Hook 注册合并进 `~/.cursor/hooks.json`（保留既有第三方 Hook）；规则与子代理定义复制到 `~/.cursor/rules/`、`~/.cursor/agents/`；状态目录为 `~/.cursor/plugin-data/pro-flash-orchestrator`。卸载：`node "{{MAINTENANCE_DIR}}/scripts/install.mjs" --platform cursor --uninstall`。
+
+其他无原生适配的 Agent（Copilot 等，L0）使用维护工程 `skill-pack/` 中的通用 Skill 包，按其 README 复制到宿主的 skills 目录，仅作规则模式使用。
+
 ## 诊断与回归测试
 
 诊断与回归测试在维护工程执行：
@@ -44,6 +57,10 @@ node "{{MAINTENANCE_DIR}}/scripts/test-install.mjs"
 node "{{MAINTENANCE_DIR}}/scripts/test-codex.mjs"
 node "{{MAINTENANCE_DIR}}/scripts/test-update.mjs"
 node "{{MAINTENANCE_DIR}}/scripts/test-contract-dual-track.mjs"
+node "{{MAINTENANCE_DIR}}/scripts/test-adapter-consistency.mjs"
+node "{{MAINTENANCE_DIR}}/scripts/test-cursor.mjs"
+node "{{MAINTENANCE_DIR}}/scripts/test-tiers.mjs"
+node "{{MAINTENANCE_DIR}}/scripts/test-skill-pack.mjs"
 ```
 
 ## 决策复盘
