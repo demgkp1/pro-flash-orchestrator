@@ -311,10 +311,104 @@ let HARNESS = 'antigravity';
 
 /* ---------------------------------------------------------- harness adapter */
 
+/**
+ * Adapter contract (v0.9.0 design §4.1). Every supported host is described
+ * once, here, as data: how it is detected, how its raw tool names classify
+ * into the canonical tool classes the core guards consume, which worker
+ * model it falls back to, and its capability level (design §3). Core logic
+ * (quotas, dispatch discipline, Audit, locks, circuit breakers) only ever
+ * sees the normalized payload shape produced by the per-harness normalizers
+ * registered in HARNESS_NORMALIZERS below — adding a platform means adding
+ * one table entry plus one normalizer, never a new branch in a guard.
+ *
+ * Capability levels: L2 = lifecycle hooks can intercept/rewrite tool calls
+ * (hard guard); L1 = hooks/events cover only part of the surface, the rest
+ * is rules; L0 = rules/skills injection only (soft constraint, no guard).
+ */
+export const HARNESS_ADAPTERS = {
+  antigravity: {
+    id: 'antigravity',
+    capabilityLevel: 'L2',
+    workerFallback: 'flash',
+    // Antigravity payloads already arrive in the canonical shape.
+    toolClasses: {
+      read: ['read_file', 'view_file', 'view_content_chunk'],
+      write: ['write_file', 'write_to_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content'],
+      shell: ['run_command'],
+      spawn: ['invoke_subagent'],
+    },
+  },
+  claude: {
+    id: 'claude',
+    capabilityLevel: 'L2',
+    workerFallback: 'haiku',
+    toolClasses: {
+      read: ['Read', 'read_file', 'view_file'],
+      write: ['Write', 'Edit', 'MultiEdit', 'apply_patch', 'write_file', 'edit_file'],
+      shell: ['Bash', 'shell', 'exec_command', 'run_command'],
+      spawn: ['Task', 'Agent', 'spawn_agent', 'invoke_subagent'],
+    },
+  },
+  codex: {
+    id: 'codex',
+    capabilityLevel: 'L2',
+    workerFallback: 'gpt-5-mini',
+    toolClasses: {
+      read: ['Read', 'read_file', 'view_file'],
+      write: ['Write', 'Edit', 'MultiEdit', 'apply_patch', 'write_file', 'edit_file'],
+      shell: ['Bash', 'shell', 'exec_command', 'run_command'],
+      spawn: ['Task', 'Agent', 'spawn_agent', 'invoke_subagent'],
+    },
+  },
+  cursor: {
+    id: 'cursor',
+    // Probed in docs/cursor-capabilities.md: hooks intercept shell and MCP
+    // calls and can observe file edits, but cannot pre-block a file edit or
+    // a subagent dispatch, so Cursor lands as L1 (design §4.3 downgrade).
+    capabilityLevel: 'L1',
+    workerFallback: 'flash',
+    toolClasses: {
+      read: ['read_file', 'Read'],
+      write: ['edit_file', 'write_file', 'Edit', 'Write'],
+      shell: ['run_command', 'shell', 'exec_command'],
+      spawn: ['invoke_subagent', 'Task', 'Agent'],
+    },
+  },
+  copilot: {
+    id: 'copilot',
+    // Instructions/skills injection only; covered by the generic Skill pack
+    // (design §4.4), no runtime adapter and no guard claims.
+    capabilityLevel: 'L0',
+    workerFallback: 'flash',
+    toolClasses: { read: [], write: [], shell: [], spawn: [] },
+  },
+};
+
+export function adapterFor(harness = HARNESS) {
+  return HARNESS_ADAPTERS[harness] || HARNESS_ADAPTERS.antigravity;
+}
+
+/** Capability level + guard posture for a harness (design §3 / §4.1). */
+export function adapterCapability(harness = HARNESS) {
+  const adapter = adapterFor(harness);
+  return {
+    harness: adapter.id,
+    level: adapter.capabilityLevel,
+    hardGuard: adapter.capabilityLevel === 'L2',
+    partialGuard: adapter.capabilityLevel === 'L1',
+  };
+}
+
 export function detectHarness(rawPayload) {
   const raw = rawPayload && typeof rawPayload === 'object' ? rawPayload : null;
   if (!raw) return 'antigravity';
-  if (['codex', 'claude', 'antigravity'].includes(process.env.PRO_HARNESS)) return process.env.PRO_HARNESS;
+  if (Object.hasOwn(HARNESS_ADAPTERS, process.env.PRO_HARNESS)) return process.env.PRO_HARNESS;
+  // Cursor hook payloads carry cursor_version / generation_id / workspace_roots
+  // and never the Claude/Codex session_id + tool_name pair.
+  if (raw.cursor_version !== undefined || typeof raw.generation_id === 'string' ||
+      Array.isArray(raw.workspace_roots)) {
+    return 'cursor';
+  }
   if (raw.hook_event_name || raw.session_id || raw.tool_name) {
     const model = String(raw.model || '');
     if (/claude|^(?:haiku|sonnet|opus)\b/i.test(model)) return 'claude';
@@ -518,9 +612,9 @@ export function targetWorkerModel(harness = HARNESS, taskType = '', payload = CT
   }
   const trimmedEnv = roleModelEnv(taskType).trim() || (process.env.PRO_WORKER_MODEL || '').trim();
   if (trimmedEnv) return trimmedEnv;
-  if (harness === 'claude') return 'haiku';
-  if (harness === 'codex') return 'gpt-5-mini';
-  return 'flash';
+  // Per-platform worker fallback lives in the adapter contract table
+  // (claude -> haiku, codex -> gpt-5-mini, everything else -> flash).
+  return adapterFor(harness).workerFallback || 'flash';
 }
 
 
@@ -707,10 +801,19 @@ export function extractApplyPatchPaths(input) {
   return [...new Set(paths)];
 }
 
+/**
+ * Payload normalization dispatch (design §4.1). Each harness registers one
+ * normalizer; the canonical shape it produces (conversationId, toolCall.name
+ * in {read_file, write_file, run_command, invoke_subagent, ...}, args with
+ * AGY-style fields) is the only shape core logic consumes.
+ */
 export function normalizeIncomingPayload(raw, harness = HARNESS) {
   if (!raw || typeof raw !== 'object') return {};
-  if (harness !== 'claude' && harness !== 'codex') return raw;
+  const normalizer = HARNESS_NORMALIZERS[harness];
+  return normalizer ? normalizer(raw, harness) : raw;
+}
 
+function normalizeClaudeCodexPayload(raw, harness) {
   raw._harness = harness;
   if (raw.tool_name !== undefined && raw._rawToolName === undefined) {
     raw._rawToolName = raw.tool_name;
@@ -754,8 +857,9 @@ export function normalizeIncomingPayload(raw, harness = HARNESS) {
     const input = raw.tool_input && typeof raw.tool_input === 'object'
       ? raw.tool_input
       : rawTool === 'apply_patch' && typeof raw.tool_input === 'string' ? { input: raw.tool_input } : {};
+    const classes = adapterFor(harness).toolClasses;
 
-    if (rawTool === 'Read' || rawTool === 'read_file' || rawTool === 'view_file') {
+    if (classes.read.includes(rawTool)) {
       const filePath = input.file_path || input.path || input.AbsolutePath || input.Path || input.FilePath || '';
       const args = {
         ...input,
@@ -771,14 +875,7 @@ export function normalizeIncomingPayload(raw, harness = HARNESS) {
         }
       }
       raw.toolCall = { name: 'read_file', args };
-    } else if (
-      rawTool === 'Write' ||
-      rawTool === 'Edit' ||
-      rawTool === 'MultiEdit' ||
-      rawTool === 'apply_patch' ||
-      rawTool === 'write_file' ||
-      rawTool === 'edit_file'
-    ) {
+    } else if (classes.write.includes(rawTool)) {
       const patchPaths = rawTool === 'apply_patch' ? extractApplyPatchPaths(input) : [];
       if (rawTool === 'apply_patch') raw._patchPaths = patchPaths;
       const targetPath =
@@ -796,23 +893,13 @@ export function normalizeIncomingPayload(raw, harness = HARNESS) {
           ...(targetPath ? { Path: targetPath } : {}),
         },
       };
-    } else if (
-      rawTool === 'Bash' ||
-      rawTool === 'shell' ||
-      rawTool === 'exec_command' ||
-      rawTool === 'run_command'
-    ) {
+    } else if (classes.shell.includes(rawTool)) {
       const cmd = splitArgsCommand(input.command || input.cmd || input.CommandLine || input.Command || '');
       raw.toolCall = {
         name: 'run_command',
         args: { ...input, CommandLine: cmd },
       };
-    } else if (
-      rawTool === 'Task' ||
-      rawTool === 'Agent' ||
-      rawTool === 'spawn_agent' ||
-      rawTool === 'invoke_subagent'
-    ) {
+    } else if (classes.spawn.includes(rawTool)) {
       const subType = String(input.subagent_type || input.agent_type || input.TypeName || 'self').toLowerCase();
       const typeName =
         subType.includes('explore') || subType.includes('research') || subType.includes('plan')
@@ -836,6 +923,67 @@ export function normalizeIncomingPayload(raw, harness = HARNESS) {
 
   return raw;
 }
+
+/**
+ * Cursor hook payloads (design §4.3) use event-specific shapes rather than
+ * the Claude/Codex session_id + tool_name pair: shell executions arrive as
+ * `beforeShellExecution` with a plain `command` string, file edits are only
+ * observable after the fact (`afterFileEdit` with `file_path` + edits), and
+ * prompt submission carries the user's text. Normalization maps the events
+ * core guards can act on onto the canonical shape and tags the rest as
+ * observe-only, so no guard ever mistakes an after-the-fact event for an
+ * interceptable call.
+ */
+function normalizeCursorPayload(raw, harness) {
+  raw._harness = harness;
+  if (raw._rawToolInput === undefined) {
+    raw._rawToolInput = raw.tool_input && typeof raw.tool_input === 'object' ? { ...raw.tool_input } : {};
+  }
+  if (!raw.conversationId) {
+    raw.conversationId = raw.conversation_id || raw.conversationId || 'unknown';
+  }
+  if (!raw.workspacePaths) {
+    raw.workspacePaths = Array.isArray(raw.workspace_roots) && raw.workspace_roots.length > 0
+      ? raw.workspace_roots : [process.cwd()];
+  }
+  if (raw.transcriptPath === undefined) raw.transcriptPath = raw.transcript_path || '';
+  if (raw.modelName === undefined) raw.modelName = raw.model || '';
+  if (raw.lastUserInput === undefined) {
+    raw.lastUserInput = typeof raw.prompt === 'string' ? raw.prompt
+      : typeof raw.text === 'string' ? raw.text : '';
+  }
+
+  if (!raw.toolCall) {
+    const event = String(raw.hook_event_name || '');
+    if (event === 'beforeShellExecution' || event === 'beforeMCPExecution') {
+      const cmd = typeof raw.command === 'string' ? raw.command
+        : splitArgsCommand(raw.command || raw.tool_input?.command || '');
+      raw.toolCall = { name: 'run_command', args: { ...raw._rawToolInput, CommandLine: cmd } };
+      if (raw.tool_name !== undefined && raw._rawToolName === undefined) raw._rawToolName = raw.tool_name;
+    } else if (event === 'afterFileEdit') {
+      const filePath = raw.file_path || raw.tool_input?.file_path || '';
+      raw.toolCall = {
+        name: 'write_file',
+        args: { ...(filePath ? { Path: filePath } : {}) },
+        observeOnly: true,
+      };
+    } else if (event === 'beforeReadFile') {
+      const filePath = raw.file_path || raw.tool_input?.file_path || '';
+      raw.toolCall = {
+        name: 'read_file',
+        args: { ...(filePath ? { AbsolutePath: filePath, Path: filePath, filePath } : {}) },
+        observeOnly: true,
+      };
+    }
+  }
+  return raw;
+}
+
+const HARNESS_NORMALIZERS = {
+  claude: normalizeClaudeCodexPayload,
+  codex: normalizeClaudeCodexPayload,
+  cursor: normalizeCursorPayload,
+};
 
 /* ------------------------------------------------------------------ input */
 
