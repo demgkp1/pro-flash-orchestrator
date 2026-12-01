@@ -14,6 +14,7 @@
  *      with zero permanent trajectory growth.
  */
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import {
   currentMode,
   isNativeOrchestrator,
@@ -24,8 +25,10 @@ import {
   readPayload,
   readCapabilities,
   readTail,
+  resolveTaskTier,
   setContext,
   targetWorkerModel,
+  tierLimits,
   updateSession,
 } from './lib.mjs';
 
@@ -150,6 +153,7 @@ if (mode === 'off' || isSubAgent(payload)) {
 
   // Merge turn bookkeeping under the same lock as the file and spawn guards;
   // saving a previously read whole-session snapshot would lose their updates.
+  let resolvedTier = null;
   const updated = updateSession(conversationId, (state) => {
     /* ------------------------------------ 1. new user turn boundary wakeup */
     const turnId = String(payload.turn_id || payload.turnId || '');
@@ -165,17 +169,50 @@ if (mode === 'off' || isSubAgent(payload)) {
       state.currentBatchSpawns = 0;
       state.currentBatchResearchSpawns = 0;
       state.auditPendingWakeup = false;
+      // Tier resolution happens once per turn, here (design §5 / v1 §4.4):
+      // explicit marker/env/panel first, then the deterministic heuristic
+      // over mentioned files, keywords and `git status --porcelain` count.
+      // An audit wakeup is the SAME user turn continuing, so tier and batch
+      // counters survive it untouched.
       if (!isAuditWakeup) {
-        state.maxReadsAllowed = baseReads;
+        let changedFiles = 0;
+        const workspace = Array.isArray(payload.workspacePaths) ? payload.workspacePaths[0] : '';
+        if (workspace) {
+          // spawnSync (not execFileSync): the AGY capability probe is the
+          // only sanctioned execFileSync user, and its callers count those.
+          const git = spawnSync('git', ['status', '--porcelain'], {
+            cwd: workspace, encoding: 'utf8', timeout: 1500, windowsHide: true, maxBuffer: 256 * 1024,
+          });
+          if (!git.error && git.status === 0 && typeof git.stdout === 'string') {
+            changedFiles = git.stdout.split(/\r?\n/).filter(Boolean).length;
+          }
+        }
+        resolvedTier = resolveTaskTier({ input: userInput, changedFiles });
+        state.taskTier = resolvedTier.tier;
+        state.tierSource = resolvedTier.source;
+        state.tierEscalated = false;
+        state.batchStarted = false;
+        state.batchesUsed = 0;
+        state.benchmarkWrites = [];
+        state.maxReadsAllowed = tierLimits(resolvedTier.tier, strategy).directRead;
         state.phase = 'explore';
         state.auditSliceQuota = 0;
       }
       state.readsSinceDispatch = [];
       state.writesSinceDispatch = [];
     }
-    if (state.strategy !== strategy && state.phase !== 'audit') state.maxReadsAllowed = baseReads;
+    if (state.strategy !== strategy && state.phase !== 'audit') {
+      state.maxReadsAllowed = state.taskTier
+        ? tierLimits(state.taskTier, strategy).directRead : baseReads;
+    }
     state.strategy = strategy;
     state.lastInvocationNum = invocationNum;
+
+    // Effective thresholds for this invocation: tier values when a tier has
+    // been resolved for the session, legacy constants otherwise.
+    const limits = state.taskTier ? tierLimits(state.taskTier, strategy) : null;
+    const effReads = limits ? limits.directRead : baseReads;
+    const effWrites = limits ? limits.directWrite : writeLimit;
 
     // Prefer deduplicated, exempt-filtered file lists from guard-read-file / guard-write-file
     const distinctReads = Array.isArray(state.readsSinceDispatch) ? state.readsSinceDispatch.length : 0;
@@ -200,18 +237,22 @@ if (mode === 'off' || isSubAgent(payload)) {
       state.auditReminderBatchId = state.auditBatchId;
     }
 
-    if (!native && !audit && isNewUserTurn && globalStep >= WAKEUP_MIN_STEPS && writes <= writeLimit) {
+    if (!native && !audit && isNewUserTurn && globalStep >= WAKEUP_MIN_STEPS && writes <= effWrites) {
       state.lastNagStep = globalStep;
       state.lastNagInvocation = invocationNum;
       steps.push({
         ephemeralMessage:
-          relaxed
-            ? `[Pro-Flash 轮次唤醒] Flash 主模型可读最多 6 个文件、直改最多 4 个文件；超出配额或复杂任务请派 invoke_subagent(TypeName="research", Model="${researcher}") / invoke_subagent(TypeName="self", Model="${worker}")。派单后等待通知。`
-            : `[Pro-Flash 轮次唤醒] 凡需读≥3个文件请派 invoke_subagent(TypeName="research", Model="${researcher}")；改≥2个文件或>50行请派 invoke_subagent(TypeName="self", Model="${worker}")。派单后静默等待通知。`,
+          limits && state.taskTier !== 'M'
+            ? `[Pro-Flash 轮次唤醒] 本轮任务规模 ${state.taskTier} 档：可直读最多 ${effReads} 个文件、直改最多 ${effWrites} 个文件；超出配额或复杂任务请派 invoke_subagent(TypeName="research", Model="${researcher}") / invoke_subagent(TypeName="self", Model="${worker}")。派单后静默等待通知。`
+            : relaxed
+              ? `[Pro-Flash 轮次唤醒] Flash 主模型可读最多 6 个文件、直改最多 4 个文件；超出配额或复杂任务请派 invoke_subagent(TypeName="research", Model="${researcher}") / invoke_subagent(TypeName="self", Model="${worker}")。派单后等待通知。`
+              : `[Pro-Flash 轮次唤醒] 凡需读≥3个文件请派 invoke_subagent(TypeName="research", Model="${researcher}")；改≥2个文件或>50行请派 invoke_subagent(TypeName="self", Model="${worker}")。派单后静默等待通知。`,
       });
-    } else if (!native && !audit && cooled && (relaxed
-      ? writes > writeLimit || reads > baseReads
-      : writes >= 3 || reads >= 3 || (writes >= 2 && reads >= 2))) {
+    } else if (!native && !audit && cooled && (limits
+      ? writes > effWrites || reads > effReads
+      : relaxed
+        ? writes > writeLimit || reads > baseReads
+        : writes >= 3 || reads >= 3 || (writes >= 2 && reads >= 2))) {
       /* ---------------------------------------------------- 2. mid-turn drift */
       state.lastNagStep = globalStep;
       state.lastNagInvocation = invocationNum;
@@ -254,6 +295,13 @@ if (mode === 'off' || isSubAgent(payload)) {
     }
     return state;
   });
+
+  if (updated && resolvedTier) {
+    logDecision({
+      hook: 'pre-invocation', action: 'tier', mode, strategy,
+      tier: resolvedTier.tier, source: resolvedTier.source,
+    });
+  }
 
   output(updated && steps.length > 0 && mode === 'enforce' ? { injectSteps: steps, terminationBehavior: '' } : {});
 }

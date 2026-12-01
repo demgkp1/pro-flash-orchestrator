@@ -30,6 +30,7 @@ import {
   readSession,
   setContext,
   targetWorkerModel,
+  tierLimits,
   toolName,
   updateSession,
   userAllowsAgyPro,
@@ -163,13 +164,28 @@ function decide() {
         const isNewBatch = state.spawnTurnKey !== turnKey ||
           (userInput && state.lastSpawnUserInput !== userInput);
 
+        // Tier-aware caps when a tier was resolved for this session;
+        // sessions without one keep the exact legacy numbers (fan-out 5,
+        // no per-turn batch limit, Audit cap 10).
+        const limits = state.taskTier ? tierLimits(state.taskTier, strategy) : null;
+        const fanoutCap = limits ? limits.fanout : 5;
+        const auditCap = limits ? limits.auditCap : 10;
+
         let batchCount = isNewBatch ? 0 : Number(state.currentBatchSpawns || 0);
         let researchBatchCount = isNewBatch ? 0 : Number(state.currentBatchResearchSpawns || 0);
 
-        if (!isDoctor && batchCount >= 5) {
+        if (!isDoctor && batchCount >= fanoutCap) {
           quotaDeny = true;
           denyReason =
-            '【并发守门拦截】单轮并发派发 Subagent 数量已达硬性上限 (5个)。请立即结束当前回复轮次（不要再调用工具），静默等待系统异步唤醒与子代理消息通知，待当前批次完成汇报后再继续派发，避免上下文泄洪与文件冲突。';
+            `【并发守门拦截】单轮并发派发 Subagent 数量已达硬性上限 (${fanoutCap}个)。请立即结束当前回复轮次（不要再调用工具），静默等待系统异步唤醒与子代理消息通知，待当前批次完成汇报后再继续派发，避免上下文泄洪与文件冲突。`;
+          return state;
+        }
+
+        if (!isDoctor && isNewBatch && limits && state.batchStarted &&
+            Number(state.batchesUsed || 1) >= limits.batches) {
+          quotaDeny = true;
+          denyReason =
+            `【批次守门拦截】本轮任务规模档位 ${state.taskTier} 每轮最多 ${limits.batches} 个派单批次，已用满。请结束当前回复轮次，等待本批子代理汇报后在下一轮继续，或在用户输入中用 [SCALE=L] / [SCALE=XL] 显式指定更大规模。`;
           return state;
         }
 
@@ -180,6 +196,11 @@ function decide() {
           state.auditSliceQuota = 0;
           state.auditPendingWakeup = false;
           state.batchFileClaims = {};
+          state.benchmarkWrites = [];
+          if (limits) {
+            state.batchesUsed = state.batchStarted ? Number(state.batchesUsed || 1) + 1 : 1;
+            state.batchStarted = true;
+          }
         }
         state.currentBatchSpawns = batchCount;
         state.currentBatchResearchSpawns = researchBatchCount;
@@ -194,7 +215,7 @@ function decide() {
         state.readsSinceDispatch = [];
         state.writesSinceDispatch = [];
         state.strategy = strategy;
-        state.maxReadsAllowed = Math.min(10, Math.max(baseReads, batchCount * 2));
+        state.maxReadsAllowed = Math.min(auditCap, Math.max(baseReads, batchCount * 2));
         if (typeName === 'self') {
           if (state.phase !== 'audit' || !state.auditBatchId) {
             state.auditBatchId = `${now}-${Math.random().toString(36).slice(2)}`;
@@ -203,7 +224,7 @@ function decide() {
           }
           state.phase = 'audit';
           state.auditPendingWakeup = true;
-          state.auditSliceQuota = Math.min(10, Math.max(0, Number(state.auditSliceQuota) || 0) + 2);
+          state.auditSliceQuota = Math.min(auditCap, Math.max(0, Number(state.auditSliceQuota) || 0) + 2);
           state.maxReadsAllowed = Math.max(state.maxReadsAllowed, state.auditSliceQuota);
         }
         return state;

@@ -774,6 +774,163 @@ export function detectModelCapabilities(payload = CTX, force = false) {
   } finally { releaseLock(CAPABILITIES_LOCK); }
 }
 
+/* ------------------------------------------------------------ quota tiers */
+
+/**
+ * Task-scale quota tiers (design §5, numbers inherited verbatim from the
+ * v1 §4.2 table). Implemented ONCE in the core layer: adapters only supply
+ * signals (mentioned files, keywords, git state); every guard consumes
+ * tierLimits(). M is exactly the v0.8.1 behaviour.
+ */
+export const TIER_ORDER = ['S', 'M', 'L', 'XL'];
+export const TIER_TABLE = {
+  S: { directRead: 2, directWrite: 1, benchmark: 1, fanout: 2, batches: 1, auditCap: 6 },
+  M: { directRead: 3, directWrite: 2, benchmark: 2, fanout: 5, batches: 1, auditCap: 10 },
+  L: { directRead: 5, directWrite: 3, benchmark: 2, fanout: 5, batches: 2, auditCap: 14 },
+  XL: { directRead: 8, directWrite: 4, benchmark: 2, fanout: 5, batches: 3, auditCap: 20 },
+};
+
+const TASK_TIER_FILE = path.join(path.dirname(PANEL_SETTINGS_FILE), 'task-tier.json');
+export const TASK_TIER_CHOICES = ['auto', ...TIER_ORDER];
+
+function checkedTaskTierSetting(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value) ||
+      Reflect.ownKeys(value).length !== 1 || !Object.hasOwn(value, 'tier')) {
+    throw new TypeError('Expected exactly one task tier setting: tier');
+  }
+  const { tier } = value;
+  if (!TASK_TIER_CHOICES.includes(tier)) {
+    throw new TypeError('Task tier must be auto, S, M, L or XL');
+  }
+  return { tier };
+}
+
+/** Panel "task scale" setting, stored beside worker-settings.json. */
+export function readTaskTierSetting() {
+  try {
+    return checkedTaskTierSetting(JSON.parse(fs.readFileSync(TASK_TIER_FILE, 'utf8')));
+  } catch { return { tier: 'auto' }; }
+}
+
+export function writeTaskTierSetting(value) {
+  const settings = checkedTaskTierSetting(value);
+  fs.mkdirSync(path.dirname(TASK_TIER_FILE), { recursive: true, mode: 0o700 });
+  const tmp = `${TASK_TIER_FILE}.${randomUUID()}.tmp`;
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, TASK_TIER_FILE);
+  } catch (error) {
+    try { fs.unlinkSync(tmp); } catch { /* preserve the original error */ }
+    throw error;
+  }
+  return settings;
+}
+
+const XL_KEYWORDS = /全仓|全仓库|整个仓库|迁移|批量|所有模块|全部模块|repo-wide|whole repo|migration|migrate|bulk|all modules/i;
+const L_KEYWORDS = /重构|跨模块|前后端|多个模块|refactor|cross-module|multi-module|full-stack/i;
+
+/** Deterministic tier signals from the user's turn text (design §4.4 v1). */
+export function tierSignalsFromInput(input) {
+  const text = String(input || '');
+  const files = new Set();
+  for (const match of text.matchAll(/[\w.-]+(?:[\\/][\w.-]+)+\.[a-zA-Z]{1,8}\b/g)) {
+    files.add(match[0].toLowerCase());
+  }
+  for (const match of text.matchAll(/`([^`\s]{1,200})`/g)) {
+    if (/[\\/]/.test(match[1]) || /\.[a-zA-Z]{1,8}$/.test(match[1])) files.add(match[1].toLowerCase());
+  }
+  return { fileCount: files.size, xl: XL_KEYWORDS.test(text), l: L_KEYWORDS.test(text) };
+}
+
+/**
+ * Resolve the tier for one user turn. Explicit sources win and never
+ * escalate: [SCALE=X] marker in the turn text, PRO_TASK_TIER env, then the
+ * panel task-tier setting. Otherwise the heuristic: >=6 mentioned/changed
+ * files or an XL keyword -> XL; 3-5 files or an L keyword -> L; exactly one
+ * file and no spread keyword -> S; everything else -> M. PRO_TIER_AUTO=0
+ * pins the heuristic to M.
+ */
+export function resolveTaskTier({ input = '', changedFiles = 0, env = process.env } = {}) {
+  const marker = String(input).match(/\[SCALE=(S|M|L|XL)\]/i)?.[1]?.toUpperCase() || '';
+  const envTier = String(env.PRO_TASK_TIER || '').toUpperCase();
+  const panelTier = readTaskTierSetting().tier;
+  const explicit = [marker, envTier, panelTier].find((value) => TIER_ORDER.includes(value)) || '';
+  if (explicit) return { tier: explicit, source: 'explicit' };
+  if (env.PRO_TIER_AUTO === '0') return { tier: 'M', source: 'heuristic' };
+  const signals = tierSignalsFromInput(input);
+  const files = Math.max(signals.fileCount, Number(changedFiles) || 0);
+  if (files >= 6 || signals.xl) return { tier: 'XL', source: 'heuristic' };
+  if (files >= 3 || signals.l) return { tier: 'L', source: 'heuristic' };
+  if (files === 1) return { tier: 'S', source: 'heuristic' };
+  return { tier: 'M', source: 'heuristic' };
+}
+
+/**
+ * Effective limits for a tier under a session strategy. flash-main-relaxed
+ * multiplies direct reads/writes by 2 (design §4.3 v1); benchmark, fan-out,
+ * batches and the Audit cap are never multiplied.
+ */
+export function tierLimits(tier, strategy = '') {
+  const base = TIER_TABLE[tier] || TIER_TABLE.M;
+  const mult = strategy === 'flash-main-relaxed' ? 2 : 1;
+  return {
+    tier: TIER_TABLE[tier] ? tier : 'M',
+    directRead: base.directRead * mult,
+    directWrite: base.directWrite * mult,
+    benchmark: base.benchmark,
+    fanout: base.fanout,
+    batches: base.batches,
+    auditCap: base.auditCap,
+  };
+}
+
+/**
+ * In-turn escalation (design §4.4 v1): a non-explicit tier that hits a
+ * read/write cap rises one step and lets the call through, at most once per
+ * turn; XL stays denied. Mutates the session state; returns true when the
+ * tier rose.
+ */
+export function escalateTier(state) {
+  if (!state || typeof state !== 'object') return false;
+  if (state.tierSource === 'explicit' || state.tierEscalated === true) return false;
+  const index = TIER_ORDER.indexOf(state.taskTier || 'M');
+  if (index < 0 || index >= TIER_ORDER.length - 1) return false;
+  state.taskTier = TIER_ORDER[index + 1];
+  state.tierEscalated = true;
+  return true;
+}
+
+/* --------------------------------------------------------- risk axis (§5) */
+
+/**
+ * High-risk path segments (auth, payments, migration, secrets, schema).
+ * Maintained once here for every platform: matching files get NO extra
+ * write quota, but Audit upgrades to full changed-line review.
+ */
+const HIGH_RISK_SEGMENTS = new Set([
+  'auth', 'authn', 'authz', 'authentication', 'authorization', 'login', 'signin', 'session',
+  'credential', 'credentials', 'secret', 'secrets', 'password', 'passwords', 'passwd',
+  'token', 'tokens', 'apikey', 'api-key', 'private', 'keys', 'keystore',
+  'payment', 'payments', 'pay', 'billing', 'checkout', 'invoice', 'refund',
+  'migration', 'migrations', 'migrate', 'schema', 'schemas', 'ddl',
+  '鉴权', '支付', '迁移', '密钥', '凭据', '密码',
+]);
+const HIGH_RISK_BASENAMES = new Set(['.env', 'id_rsa', 'id_ed25519', 'credentials', 'credentials.json']);
+
+export function isHighRiskPath(file) {
+  if (!file || typeof file !== 'string') return false;
+  const unified = file.replace(/\\/g, '/').toLowerCase();
+  const segments = unified.split('/').filter(Boolean);
+  const base = segments[segments.length - 1] || '';
+  if (HIGH_RISK_BASENAMES.has(base) || base.startsWith('.env.')) return true;
+  return segments.some((segment) =>
+    segment.split(/[._-]+/).some((token) => HIGH_RISK_SEGMENTS.has(token)));
+}
+
 /** Native Orchestrator owns dispatch and file-count policy; retain other guards. */
 export function isNativeOrchestrator(payload) {
   return process.env.PRO_NATIVE_ORCHESTRATOR === '1' ||
@@ -1379,6 +1536,7 @@ export function logDecision(entry) {
     const record = {
       ts: new Date().toISOString(),
       ...(conv ? { conv } : {}),
+      harness: HARNESS,
       ...((process.env.PRO_TEST === '1' || process.env.ARGON_TEST === '1') ? { test: true } : {}),
       ...safeEntry,
     };

@@ -129,9 +129,16 @@ await test('oversized read is denied via beforeReadFile, small read allowed', ()
 });
 
 await test('fan-out cap: the 6th subagentStart in one generation is denied', () => {
+  // Resolve an M tier for this conversation first (fan-out 5); a one-file
+  // prompt would legitimately resolve to S with a fan-out cap of 2.
+  const promptOut = run('scripts/cursor-hook.mjs', base('beforeSubmitPrompt', {
+    conversation_id: 'conv-fanout', prompt: 'implement the feature',
+  }));
+  assert.equal(promptOut.continue, true);
   const payload = (i) => base('subagentStart', {
+    conversation_id: 'conv-fanout',
     subagent_id: 'sub-' + i, subagent_type: 'generalPurpose',
-    task: 'bounded work ' + i, parent_conversation_id: 'conv-cursor-1',
+    task: 'bounded work ' + i, parent_conversation_id: 'conv-fanout',
     subagent_model: 'inherit',
   });
   for (let i = 1; i <= 5; i += 1) {

@@ -20,9 +20,11 @@ import {
   ALLOW,
   basenameOf,
   currentMode,
+  escalateTier,
   fileInfo,
   getArgs,
   isExemptPath,
+  isHighRiskPath,
   isNativeOrchestrator,
   isSubAgent,
   lastUserInput,
@@ -35,6 +37,7 @@ import {
   resolvePath,
   setContext,
   targetWorkerModel,
+  tierLimits,
   toolName,
   updateSession,
 } from './lib.mjs';
@@ -206,7 +209,13 @@ function decide() {
   /* multi-file continuous read quota check (single session transaction) - */
   const trackedExtension = CODE_EXT.has(ext) || DOC_EXT.has(ext) || DATA_EXT.has(ext);
   const exactAuditSlice = start !== null && end !== null && end >= start && end - start + 1 <= 80;
-  if (!native && (trackedExtension || exactAuditSlice)) {
+  // High-risk files upgrade Audit from sampled slices to full changed-line
+  // review (design §5 risk axis): slices up to MAX_SPAN may draw on the
+  // audit quota instead of the <=80-line sampling window.
+  const highRisk = isHighRiskPath(file);
+  const auditWindow = highRisk ? MAX_SPAN : 80;
+  const auditSliceShape = start !== null && end !== null && end >= start && end - start + 1 <= auditWindow;
+  if (!native && (trackedExtension || auditSliceShape)) {
     const convId = String(payload.conversationId || 'unknown');
     const uInput = lastUserInput(payload).trim();
     const normFile = process.platform === 'win32' ? path.normalize(file).toLowerCase() : path.normalize(file);
@@ -214,11 +223,18 @@ function decide() {
     let currentReads = [];
     let quotaLimit = baseReads;
     let auditSlice = false;
+    let escalated = false;
+    let tierAfter = '';
 
     const updated = updateSession(convId, (state) => {
+      // Tier-aware limits when a tier was resolved for this session;
+      // sessions without one keep the exact legacy numbers.
+      const limits = state.taskTier ? tierLimits(state.taskTier, strategy) : null;
+      const effBase = limits ? limits.directRead : baseReads;
+      const auditCap = limits ? limits.auditCap : 10;
       if (state.strategy !== strategy) {
         state.maxReadsAllowed = state.phase === 'audit'
-          ? Math.max(baseReads, state.maxReadsAllowed || baseReads) : baseReads;
+          ? Math.max(effBase, state.maxReadsAllowed || effBase) : effBase;
       }
       state.strategy = strategy;
       if (uInput && uInput !== state.lastReadUserInput) {
@@ -228,34 +244,54 @@ function decide() {
           state.phase = 'explore';
           state.auditSliceQuota = 0;
           state.auditPendingWakeup = false;
-          state.maxReadsAllowed = baseReads;
+          state.maxReadsAllowed = effBase;
         }
         state.lastReadUserInput = uInput;
         state.readsSinceDispatch = [];
       }
-      const remaining = Math.min(10, Math.max(0, Number(state.auditSliceQuota) || 0));
-      if ((state.phase === 'audit' || remaining > 0) && remaining > 0 && exactAuditSlice) {
+      const remaining = Math.min(auditCap, Math.max(0, Number(state.auditSliceQuota) || 0));
+      if ((state.phase === 'audit' || remaining > 0) && remaining > 0 && auditSliceShape) {
         state.auditSliceQuota = remaining - 1;
         auditSlice = true;
+        tierAfter = state.taskTier || '';
         return state;
       }
       if (!trackedExtension) return state;
       const readList = Array.isArray(state.readsSinceDispatch) ? state.readsSinceDispatch : [];
       currentReads = readList;
-      const maxLimit = Math.max(baseReads, state.maxReadsAllowed || baseReads);
+      let maxLimit = Math.max(effBase, state.maxReadsAllowed || effBase);
       quotaLimit = maxLimit;
       if (!readList.includes(normFile)) {
+        if (readList.length >= maxLimit && state.taskTier && escalateTier(state)) {
+          // Non-explicit tier hit its cap: rise one tier and let this read
+          // through, at most once per turn (design §4.4 v1).
+          escalated = true;
+          maxLimit = Math.max(tierLimits(state.taskTier, strategy).directRead, maxLimit);
+          state.maxReadsAllowed = maxLimit;
+          quotaLimit = maxLimit;
+        }
         if (readList.length >= maxLimit) {
           shouldDenyQuota = true;
+          tierAfter = state.taskTier || '';
           return state;
         }
         readList.push(normFile);
         state.readsSinceDispatch = readList;
       }
+      tierAfter = state.taskTier || '';
       return state;
     });
 
     if (!updated) return finish({ deny: true, reason: '【状态锁忙】读取配额暂时无法安全更新，请稍后重试本次工具调用。' });
+
+    if (tierAfter) {
+      record.tier = tierAfter;
+      if (escalated) record.tierEscalated = true;
+    }
+    if (highRisk) record.risk = 'high';
+    if (escalated) {
+      logDecision({ ...record, hook: 'guard-read-file', action: 'tier-escalate', mode, tier: tierAfter });
+    }
 
     if (auditSlice) return finish();
 

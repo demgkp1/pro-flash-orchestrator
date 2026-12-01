@@ -11,7 +11,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { PLUGIN_DIR, PLUGIN_VERSION, currentMode, detectModelCapabilities, getHarness, isNativeOrchestrator, isSubAgent, logDecision, output, pruneStaleSessions, readPayload, readUpdateNotice, setContext, targetWorkerModel, updateSession } from './lib.mjs';
+import { PLUGIN_DIR, PLUGIN_VERSION, currentMode, detectModelCapabilities, getHarness, isNativeOrchestrator, isSubAgent, lastUserInput, logDecision, output, pruneStaleSessions, readPayload, readUpdateNotice, resolveTaskTier, setContext, targetWorkerModel, tierLimits, updateSession } from './lib.mjs';
 
 const RULES = '[Pro-Flash Orchestrator Active]';
 const DOCTOR = fs.existsSync(path.join(PLUGIN_DIR, 'scripts', 'doctor.mjs'))
@@ -50,10 +50,17 @@ if (mode === 'off') {
   const researcher = targetWorkerModel(harness, 'research', payload);
   const relaxed = strategy === 'flash-main-relaxed';
   const native = isNativeOrchestrator(payload);
-  const reads = relaxed ? 6 : 3;
-  const writes = relaxed ? 4 : 2;
+  // Tier from the core-layer table (design §5): M reproduces the legacy
+  // 3 reads / 2 writes, flash-main-relaxed doubles them via the multiplier.
+  const tierInfo = resolveTaskTier({ input: lastUserInput(payload) });
+  const limits = tierLimits(tierInfo.tier, strategy);
+  const reads = limits.directRead;
+  const writes = limits.directWrite;
   updateSession(payload.conversationId || 'unknown', (state) => {
     state.strategy = strategy;
+    state.taskTier = tierInfo.tier;
+    state.tierSource = tierInfo.source;
+    state.tierEscalated = false;
     state.maxReadsAllowed = state.phase === 'audit' ? Math.max(reads, state.maxReadsAllowed || reads) : reads;
   });
   const modelRule = harness === 'antigravity' && worker !== researcher ? '按角色档位路由'
@@ -83,7 +90,7 @@ if (mode === 'off') {
     ? `策略：${strategy}；原生 Orchestrator 自主决定子代理模型，Hook 保留契约注入、防嵌套与轮询拦截。`
     : `策略：${strategy}；推荐 invoke_subagent(TypeName="research", Model="${researcher}") / invoke_subagent(TypeName="self", Model="${worker}")${hasInherit ? `（继承主会话的 ${inheritTarget}）` : ''}。`) + proGate;
   const policy = native ? 'Lite Guard Mode：文件数量限制豁免，保留切片、命令、防嵌套与派单契约。'
-    : `主模型普通读取配额 ${reads} 个文件，源码直改上限 ${writes} 个文件；Audit 切片额度另行计算。`;
+    : `主模型普通读取配额 ${reads} 个文件，源码直改上限 ${writes} 个文件；Audit 切片额度另行计算。任务规模档位：${tierInfo.tier}（${tierInfo.source === 'explicit' ? '显式指定' : '自动判定'}）。`;
   card += `\n\n${routing}\n\n${policy}`;
   const updateNotice = readUpdateNotice(payload);
   if (updateNotice) {

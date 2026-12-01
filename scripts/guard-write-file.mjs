@@ -14,6 +14,7 @@ import {
   ALLOW,
   basenameOf,
   currentMode,
+  escalateTier,
   getArgs,
   isExemptPath,
   isNativeOrchestrator,
@@ -29,6 +30,7 @@ import {
   resolvePath,
   setContext,
   targetWorkerModel,
+  tierLimits,
   STATE_DIR,
   toolName,
   updateSession,
@@ -60,7 +62,8 @@ function decide() {
   const file = files[0];
 
   const sub = isSubAgent(payload);
-  const writeLimit = readCapabilities(payload).strategy === 'flash-main-relaxed' ? 4 : 2;
+  const strategy = readCapabilities(payload).strategy;
+  const writeLimit = strategy === 'flash-main-relaxed' ? 4 : 2;
   const worker = targetWorkerModel(undefined, 'self', payload);
   const base = basenameOf(file);
 
@@ -154,35 +157,93 @@ function decide() {
 
   const uInput = lastUserInput(payload).trim();
   let shouldDeny = false;
+  let denyKind = 'write-quota';
+  let denyLimit = writeLimit;
   let currentList = [];
+  let escalated = false;
+  let tierAfter = '';
 
   const updated = updateSession(convId, (state) => {
     if (uInput && uInput !== state.lastWriteUserInput) {
       state.lastWriteUserInput = uInput;
       state.writesSinceDispatch = [];
+      state.benchmarkWrites = [];
     }
 
     const writeList = Array.isArray(state.writesSinceDispatch) ? state.writesSinceDispatch : [];
     currentList = writeList;
-
     const nextList = [...new Set([...writeList, ...normFiles])];
-    if (nextList.length > writeLimit) {
+
+    // Legacy path (no tier resolved for this session): the single segment
+    // counter against the strategy limit, exactly as v0.8.1.
+    const limits = state.taskTier ? tierLimits(state.taskTier, strategy) : null;
+    if (!limits) {
+      if (nextList.length > writeLimit) {
+        shouldDeny = true;
+        return;
+      }
+      state.writesSinceDispatch = nextList;
+      return;
+    }
+
+    // Tier path (design §5): two counters. Benchmark writes (before the
+    // first dispatch of the current batch) are capped by the tier's
+    // benchmark column, which never widens with tier; all direct writes in
+    // the segment are capped by directWrite, with one in-turn escalation.
+    tierAfter = state.taskTier;
+    const benchList = Array.isArray(state.benchmarkWrites) ? state.benchmarkWrites : [];
+    const benchmarkPhase = !(Number(state.currentBatchSpawns) > 0) && state.phase !== 'audit';
+    const nextBench = benchmarkPhase ? [...new Set([...benchList, ...normFiles])] : benchList;
+    if (nextBench.length > limits.benchmark) {
       shouldDeny = true;
+      denyKind = 'benchmark-quota';
+      denyLimit = limits.benchmark;
+      currentList = benchList;
+      return;
+    }
+    let segLimit = limits.directWrite;
+    if (nextList.length > segLimit && escalateTier(state)) {
+      escalated = true;
+      tierAfter = state.taskTier;
+      segLimit = tierLimits(state.taskTier, strategy).directWrite;
+    }
+    if (nextList.length > segLimit) {
+      shouldDeny = true;
+      denyKind = 'write-quota';
+      denyLimit = segLimit;
+      currentList = writeList;
       return;
     }
     state.writesSinceDispatch = nextList;
+    if (benchmarkPhase) state.benchmarkWrites = nextBench;
   });
 
   if (!updated) return finish({ deny: true, rule: 'state-update', reason: '【状态锁忙或写入失败】写入配额暂时无法安全更新，请稍后重试本次工具调用。' });
 
+  if (tierAfter) record.tier = tierAfter;
+  if (escalated) {
+    record.tierEscalated = true;
+    logDecision({ ...record, action: 'tier-escalate', tier: tierAfter });
+  }
+
   if (shouldDeny) {
+    if (denyKind === 'benchmark-quota') {
+      return finish({
+        deny: true,
+        rule: 'benchmark-quota',
+        reason:
+          `【写入守门：标杆文件上限】本批次派单前主控亲改的标杆文件已达 ${denyLimit} 个上限（` +
+          currentList.map((p) => path.basename(p)).join(', ') +
+          `）。标杆纪律不随任务规模档位放宽：请先派 invoke_subagent(TypeName="self", Model="${worker}") 扇出其余文件，或用 send_message 续派现有子代理（若确需主控直改可在输入中加 [ALLOW-WRITE]）。`,
+      });
+    }
     return finish({
       deny: true,
       rule: 'write-quota',
       reason:
-        `【写入守门：多文件连续直改拦截】本次操作将超过 ${writeLimit} 个不同文件的直改上限。此前修改的文件（` +
+        `【写入守门：多文件连续直改拦截】本次操作将超过 ${denyLimit} 个不同文件的直改上限。此前修改的文件（` +
         currentList.map((p) => path.basename(p)).join(', ') +
-        `）。当前策略允许主控直改最多 ${writeLimit} 个文件，其余外围文件修改请同轮外派 invoke_subagent(TypeName="self", Model="${worker}") 或用 send_message 续派现有子代理（若确需主控直改可在输入中加 [ALLOW-WRITE]）。`,
+        `）。当前策略允许主控直改最多 ${denyLimit} 个文件，其余外围文件修改请同轮外派 invoke_subagent(TypeName="self", Model="${worker}") 或用 send_message 续派现有子代理（若确需主控直改可在输入中加 [ALLOW-WRITE]）。`,
     });
   }
 

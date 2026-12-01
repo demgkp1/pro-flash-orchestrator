@@ -124,6 +124,37 @@ export function denyLabel(r) {
   return r.lines === undefined ? file : `${file} (${r.lines} 行)`;
 }
 
+export function tierStats(rows) {
+  const resolved = rows.filter((r) => r.hook === 'pre-invocation' && r.action === 'tier' && r.tier);
+  const escalations = rows.filter((r) => r.action === 'tier-escalate');
+  const denies = rows.filter((r) => r.action === 'deny' && r.tier);
+  return {
+    distribution: count(resolved.map((r) => r.tier)),
+    escalations: escalations.length,
+    escalationFrom: count(escalations.map((r) => r.tier).filter(Boolean)),
+    deniesByTier: count(denies.map((r) => r.tier)),
+    byHarness: count(resolved.map((r) => `${r.harness || 'antigravity'}:${r.tier}`)),
+    deniesByHarness: count(denies.map((r) => `${r.harness || 'antigravity'}:${r.tier}`)),
+  };
+}
+
+function printTierSummary(rows) {
+  const stats = tierStats(rows);
+  console.log('\n任务规模分档（Tier Summary）：');
+  if (stats.distribution.length === 0) {
+    console.log('  暂无判档记录（v0.9.0 起 PreInvocation 每轮记录一次判档）。');
+    return;
+  }
+  const total = stats.distribution.reduce((sum, [, n]) => sum + n, 0);
+  for (const [tier, n] of stats.distribution) {
+    console.log(`  ${tier}: ${n} 轮（${Math.round(n / total * 100)}%）`);
+  }
+  console.log(`  轮内升档：${stats.escalations} 次`);
+  for (const [tier, n] of stats.deniesByTier) console.log(`  ${tier} 档 deny：${n} 次`);
+  for (const [key, n] of stats.byHarness) console.log(`  平台分布 ${key}：${n} 轮`);
+  for (const [key, n] of stats.deniesByHarness) console.log(`  平台 deny ${key}：${n} 次`);
+}
+
 function printRoiSummary(rows) {
   console.log('\n策略分布与省流估算（ROI Summary）：');
   const strategies = count(rows.filter((r) => r.hook === 'session-start' && r.strategy)
@@ -133,6 +164,7 @@ function printRoiSummary(rows) {
 
   const { savedKB, savedTokens } = estimateContextSavings(rows);
   console.log(`  预估节省主模型上下文：${savedKB.toFixed(1)} KB（约 ${savedTokens.toLocaleString('en-US')} Tokens，按 4 bytes/token 估算）`);
+  printTierSummary(rows);
 }
 
 export function runCli(args = process.argv) {
