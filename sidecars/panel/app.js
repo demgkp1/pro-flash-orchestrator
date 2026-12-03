@@ -10,6 +10,7 @@
     pro: 'effort.pro',
     inherit: 'effort.inherit',
   };
+  const TASK_TIERS = ['auto', 'S', 'M', 'L', 'XL'];
   const INSTALL_KIND_KEYS = {
     global: 'installKind.global',
     workspace: 'installKind.workspace',
@@ -32,6 +33,7 @@
   const t = (key, vars) => I18n.t(lang, key, vars);
   const text = value => typeof value === 'string' && value.trim() !== '';
   const isModel = model => typeof model === 'string' && Object.hasOwn(MODEL_EFFORT_KEYS, model);
+  const isTaskTier = tier => typeof tier === 'string' && TASK_TIERS.includes(tier);
   const isOverride = model => model === null || (model !== 'auto' && isModel(model));
   const versionLabel = version => /^v/i.test(version) ? version : `v${version}`;
   const normalizeVersion = version => text(version) ? version.trim().replace(/^v/i, '') : '';
@@ -65,9 +67,10 @@
 
   function readSettings(data) {
     const model = data?.settings?.model;
+    const taskTier = data?.settings?.taskTier;
     const { research, self } = data?.overrides ?? {};
-    valid(isModel(model) && isOverride(research) && isOverride(self));
-    return { settings: { model }, overrides: { research, self } };
+    valid(isModel(model) && isTaskTier(taskTier) && isOverride(research) && isOverride(self));
+    return { settings: { model, taskTier }, overrides: { research, self } };
   }
 
   async function request(path, body) {
@@ -95,12 +98,12 @@
     el.dataset.tone = tone;
   }
 
-  const isDirty = () => !!state && draft !== state.settings.model;
+  const isDirty = () => !!state && !!draft && (draft.model !== state.settings.model || draft.taskTier !== state.settings.taskTier);
   const editable = () => !!state && !busy && release?.status !== 'updated';
 
   function renderAutoRouteHint() {
     const el = $('auto-route-hint');
-    const show = !!state && draft === 'auto';
+    const show = !!state && draft?.model === 'auto';
     el.hidden = !show;
     if (!show) return;
     const rt = state.runtime || {};
@@ -191,11 +194,13 @@
     }
 
     $('model').disabled = !canEdit;
+    $('task-tier').disabled = !canEdit;
     if (state) {
-      $('model').value = draft;
-      write('effort-value', t(MODEL_EFFORT_KEYS[draft]));
+      $('model').value = draft.model;
+      $('task-tier').value = draft.taskTier;
+      write('effort-value', t(MODEL_EFFORT_KEYS[draft.model]));
       const { research, self } = state.overrides;
-      const showGuard = draft === 'pro' || research === 'pro' || self === 'pro';
+      const showGuard = draft.model === 'pro' || research === 'pro' || self === 'pro';
       $('pro-guard').hidden = !showGuard;
       $('model').setAttribute('aria-describedby', `model-effort model-note${showGuard ? ' pro-guard' : ''}`);
     } else {
@@ -210,7 +215,7 @@
     $('reload-lock-hint').hidden = !updatedLocked;
     if (updatedLocked) write('reload-lock-hint', t('lock.reloadRequired'));
 
-    $('reset').disabled = !canEdit || draft === 'auto';
+    $('reset').disabled = !canEdit || (draft?.model === 'auto' && draft?.taskTier === 'auto');
     $('save').disabled = !canEdit || !dirty;
     $('save-label').textContent = t(busy === 'save' ? 'action.saving' : 'action.save');
 
@@ -305,7 +310,7 @@
         runtime: data.runtime || null,
         updateCheck: data.updateCheck || null,
       };
-      draft = config.settings.model;
+      draft = { ...config.settings };
       $('connection').hidden = true;
       settingsStatus = { key: standalone ? 'feedback.preview' : 'feedback.default', tone: '' };
     } catch (err) {
@@ -327,19 +332,25 @@
   $('retry').addEventListener('click', () => { if (!busy) void load(); });
   $('model').addEventListener('change', e => {
     if (!editable() || !isModel(e.target.value)) return;
-    draft = e.target.value;
+    draft = { ...draft, model: e.target.value };
+    setFeedbackForDraft();
+    render();
+  });
+  $('task-tier').addEventListener('change', e => {
+    if (!editable() || !isTaskTier(e.target.value)) return;
+    draft = { ...draft, taskTier: e.target.value };
     setFeedbackForDraft();
     render();
   });
   $('reset').addEventListener('click', () => {
     if (!editable()) return;
-    draft = 'auto';
+    draft = { model: 'auto', taskTier: 'auto' };
     setFeedbackForDraft(isDirty() ? 'feedback.resetDirty' : 'feedback.resetClean');
     render();
   });
   $('discard').addEventListener('click', () => {
     if (!editable()) return;
-    draft = state.settings.model;
+    draft = { ...state.settings };
     setFeedbackForDraft('feedback.discarded');
     render();
     $('model').focus();
@@ -350,9 +361,13 @@
     settingsStatus = { key: 'feedback.saving', tone: 'busy' };
     render();
     try {
-      const config = readSettings(await request('/api/settings', { csrfToken: state.csrfToken, model: draft }));
+      const config = readSettings(await request('/api/settings', {
+        csrfToken: state.csrfToken,
+        model: draft.model,
+        taskTier: draft.taskTier,
+      }));
       Object.assign(state, config);
-      draft = config.settings.model;
+      draft = { ...config.settings };
       settingsStatus = { key: standalone ? 'feedback.savedPreview' : 'feedback.saved', tone: 'ok' };
     } catch (err) {
       settingsStatus = { key: 'feedback.saveFailed', error: toErrorInfo(err), tone: 'error' };

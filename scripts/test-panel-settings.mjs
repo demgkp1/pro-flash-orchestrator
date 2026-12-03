@@ -13,16 +13,20 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pfo-panel-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const state = path.join(tmp, 'state');
 const file = path.join(state, 'worker-settings.json');
+const tierFile = path.join(state, 'task-tier.json');
 const defaults = { model: 'auto' };
+const tierDefaults = { tier: 'auto' };
 const models = ['auto', 'flash_lite', 'flash', 'pro', 'inherit'];
+const taskTiers = ['auto', 'S', 'M', 'L', 'XL'];
 const envKeys = ['PRO_RESEARCH_MODEL', 'PRO_SELF_MODEL', 'PRO_WORKER_MODEL', 'PRO_HYDROGEN_ID', 'PRO_NATIVE_ORCHESTRATOR'];
 Object.assign(process.env, { PRO_STATE_DIR: state, ARGON_STATE_DIR: '', PRO_HARNESS: 'antigravity', PRO_MODE: 'enforce', PRO_NO_UPDATE_CHECK: '1', PRO_TEST: '', ARGON_TEST: '' });
-const { readPanelSettings, writePanelSettings, panelModelOverrides, targetWorkerModel, CAPABILITIES_FILE } = await import('./lib.mjs');
+const { readPanelSettings, writePanelSettings, readTaskTierSetting, writeTaskTierSetting, TASK_TIER_CHOICES, panelModelOverrides, targetWorkerModel, CAPABILITIES_FILE } = await import('./lib.mjs');
 let sequence = 0;
 beforeEach(() => {
   for (const key of envKeys) delete process.env[key];
   fs.mkdirSync(state, { recursive: true });
   fs.rmSync(file, { force: true });
+  fs.rmSync(tierFile, { force: true });
   // Keep SessionStart offline even if the developer has a real agy installed.
   fs.writeFileSync(CAPABILITIES_FILE, JSON.stringify({ detectedAt: Date.now(), hasHydrogen: true, cliProbeSucceeded: true }));
 });
@@ -94,6 +98,40 @@ test('one saved preference applies to research and self without changing the cal
   const turn = { conversationId: 'same-user-turn' };
   assert.equal(dispatched('research', 'inherit', turn), 'flash_lite');
   assert.equal(dispatched('self', 'flash', turn), 'flash_lite');
+});
+
+test('task tier settings contain one strict tier; a missing or damaged file is auto', () => {
+  assert.deepEqual(TASK_TIER_CHOICES, taskTiers);
+  assert.deepEqual(readTaskTierSetting(), tierDefaults);
+  assert(!fs.existsSync(tierFile));
+  for (const tier of taskTiers) {
+    assert.deepEqual(writeTaskTierSetting({ tier }), { tier });
+    assert.deepEqual(JSON.parse(fs.readFileSync(tierFile, 'utf8')), { tier });
+    assert.deepEqual(readTaskTierSetting(), { tier });
+  }
+  const original = fs.readFileSync(tierFile, 'utf8');
+  for (const value of [null, [], {}, { taskTier: 'L' }, { tier: 'L', extra: 0 },
+    { tier: 'l' }, { tier: ' S ' }, { tier: 1 }, { tier: 'XXL' }, { tier: 'bad' }, { ...tierDefaults, [Symbol()]: true }]) {
+    assert.throws(() => writeTaskTierSetting(value), TypeError);
+    assert.equal(fs.readFileSync(tierFile, 'utf8'), original);
+  }
+  for (const damaged of ['{broken', 'null', '[]', '{}', '{"tier":"XXL"}', '{"tier":"l"}', '{"tier":"L","other":1}']) {
+    fs.writeFileSync(tierFile, damaged);
+    assert.deepEqual(readTaskTierSetting(), tierDefaults);
+  }
+});
+
+test('a failed atomic rename for task tier throws, preserves the old setting and cleans up the temp file', () => {
+  writeTaskTierSetting({ tier: 'L' });
+  const previous = fs.readFileSync(tierFile, 'utf8');
+  const error = Object.assign(new Error('simulated failed rename'), { code: 'EPERM' });
+  const originalRename = fs.renameSync;
+  try {
+    fs.renameSync = () => { throw error; };
+    assert.throws(() => writeTaskTierSetting(tierDefaults), e => e === error);
+  } finally { fs.renameSync = originalRename; }
+  assert.equal(fs.readFileSync(tierFile, 'utf8'), previous);
+  assert(!fs.readdirSync(state).some(name => name.endsWith('.tmp')));
 });
 
 test('a failed atomic rename throws, preserves the old setting and cleans up the temp file', () => {

@@ -131,7 +131,7 @@ try {
       s.spawnTurnKey='';s.lastSpawnUserInput='';
       s.readsSinceDispatch=[];s.writesSinceDispatch=[];
       // Core-layer tier resolution (design §5), same as PreInvocation.
-      const tierInfo=lib.resolveTaskTier({input:String(raw.prompt || '')});
+      const tierInfo=lib.resolveTaskTier({input:String(raw.prompt || ''),changedFiles:lib.countChangedFiles(raw.cwd || '')});
       s.taskTier=tierInfo.tier;s.tierSource=tierInfo.source;s.tierEscalated=false;
       s.batchStarted=false;s.batchesUsed=0;s.benchmarkWrites=[];
       s.maxReadsAllowed=lib.tierLimits(tierInfo.tier, lib.readCapabilities(payload).strategy).directRead;

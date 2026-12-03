@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -363,9 +363,10 @@ export const HARNESS_ADAPTERS = {
   },
   cursor: {
     id: 'cursor',
-    // Probed in docs/cursor-capabilities.md: hooks intercept shell and MCP
-    // calls and can observe file edits, but cannot pre-block a file edit or
-    // a subagent dispatch, so Cursor lands as L1 (design §4.3 downgrade).
+    // Probed in docs/cursor-capabilities.md: hooks hard-gate preToolUse,
+    // beforeShellExecution, beforeReadFile and subagentStart, but lack
+    // caller-role identity for cross-subagent mutex and contract injection,
+    // so Cursor lands as L1 (design §4.3 hybrid).
     capabilityLevel: 'L1',
     workerFallback: 'flash',
     toolClasses: {
@@ -846,6 +847,23 @@ export function tierSignalsFromInput(input) {
   return { fileCount: files.size, xl: XL_KEYWORDS.test(text), l: L_KEYWORDS.test(text) };
 }
 
+/** Count modified/untracked files in a workspace via `git status --porcelain`. */
+export function countChangedFiles(workspace) {
+  if (!workspace || typeof workspace !== 'string') return 0;
+  try {
+    const res = spawnSync('git', ['status', '--porcelain'], {
+      cwd: workspace,
+      encoding: 'utf8',
+      timeout: 1500,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    if (res.status === 0 && res.stdout) {
+      return res.stdout.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
+    }
+  } catch { /* non-git workspace or git unavailable */ }
+  return 0;
+}
+
 /**
  * Resolve the tier for one user turn. Explicit sources win and never
  * escalate: [SCALE=X] marker in the turn text, PRO_TASK_TIER env, then the
@@ -1083,14 +1101,12 @@ function normalizeClaudeCodexPayload(raw, harness) {
 }
 
 /**
- * Cursor hook payloads (design §4.3) use event-specific shapes rather than
- * the Claude/Codex session_id + tool_name pair: shell executions arrive as
- * `beforeShellExecution` with a plain `command` string, file edits are only
- * observable after the fact (`afterFileEdit` with `file_path` + edits), and
- * prompt submission carries the user's text. Normalization maps the events
- * core guards can act on onto the canonical shape and tags the rest as
- * observe-only, so no guard ever mistakes an after-the-fact event for an
- * interceptable call.
+ * Cursor hook payloads (design §4.3) mix generic `preToolUse` (`tool_name` +
+ * `tool_input`) with event-specific shapes (`beforeShellExecution`,
+ * `beforeReadFile`, `subagentStart`, `afterFileEdit`, `beforeSubmitPrompt`).
+ * Normalization maps gateable events onto the canonical `toolCall` shape,
+ * supports both `offset`/`limit` and `start_line`/`end_line` read slices,
+ * and falls back to the session's `lastUserInput` when an event omits prompt text.
  */
 function normalizeCursorPayload(raw, harness) {
   raw._harness = harness;
@@ -1107,8 +1123,13 @@ function normalizeCursorPayload(raw, harness) {
   if (raw.transcriptPath === undefined) raw.transcriptPath = raw.transcript_path || '';
   if (raw.modelName === undefined) raw.modelName = raw.model || '';
   if (raw.lastUserInput === undefined) {
-    raw.lastUserInput = typeof raw.prompt === 'string' ? raw.prompt
+    const directPrompt = typeof raw.prompt === 'string' ? raw.prompt
       : typeof raw.text === 'string' ? raw.text : '';
+    if (directPrompt || String(raw.hook_event_name || '') === 'beforeSubmitPrompt') {
+      raw.lastUserInput = directPrompt;
+    } else {
+      raw.lastUserInput = readSession(raw.conversationId)?.lastUserInput || '';
+    }
   }
 
   if (!raw.toolCall) {
@@ -1126,7 +1147,12 @@ function normalizeCursorPayload(raw, harness) {
       } else if (lower.includes('read')) {
         const filePath = input.file_path || input.path || input.AbsolutePath || '';
         const args = { ...input, ...(filePath ? { AbsolutePath: filePath, Path: filePath, filePath } : {}) };
-        if (input.offset !== undefined || input.limit !== undefined) {
+        if (input.start_line !== undefined || input.end_line !== undefined) {
+          const startLine = Number(input.start_line);
+          const endLine = Number(input.end_line);
+          if (Number.isFinite(startLine) && startLine > 0) args.StartLine = startLine;
+          if (Number.isFinite(endLine) && endLine > 0) args.EndLine = endLine;
+        } else if (input.offset !== undefined || input.limit !== undefined) {
           const startLine = Number(input.offset || 1);
           if (Number.isFinite(startLine)) {
             args.StartLine = startLine;

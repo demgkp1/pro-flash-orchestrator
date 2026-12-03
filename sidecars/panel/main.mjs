@@ -8,10 +8,13 @@ import {
   CAPABILITIES_FILE,
   INVOCABLE_SUBAGENT_MODELS,
   PLUGIN_VERSION,
+  TASK_TIER_CHOICES,
   UPDATE_CHECK_FILE,
   panelModelOverrides,
   readPanelSettings,
+  readTaskTierSetting,
   writePanelSettings,
+  writeTaskTierSetting,
 } from '../../scripts/lib.mjs';
 import { inspectPanelInstall, updateFromPanel } from '../../scripts/update.mjs';
 
@@ -25,7 +28,15 @@ const ASSETS = new Map([
   ['/style.css', ['style.css', 'text/css']],
 ]);
 const API_METHODS = new Map([['/api/state', 'GET'], ['/api/settings', 'POST'], ['/api/update', 'POST']]);
-const installed = { readPanelSettings, writePanelSettings, panelModelOverrides, inspectPanelInstall, updateFromPanel };
+const installed = {
+  readPanelSettings,
+  writePanelSettings,
+  readTaskTierSetting,
+  writeTaskTierSetting,
+  panelModelOverrides,
+  inspectPanelInstall,
+  updateFromPanel,
+};
 
 // The installed SDK's preload takes ?token= from the iframe URL and sends
 // X-Sidecar-Token. Implement only the fetch surface (no agentapi, metadata or
@@ -137,11 +148,18 @@ function json(res, status, value) {
 }
 
 function panelHandler({ preview, uiToken, actions }) {
+  const resolvedActions = {
+    ...installed,
+    ...actions,
+    readTaskTierSetting: actions?.readTaskTierSetting ?? installed.readTaskTierSetting,
+    writeTaskTierSetting: actions?.writeTaskTierSetting ?? installed.writeTaskTierSetting,
+  };
   const csrfToken = randomBytes(32).toString('base64url');
   let memorySettings;
+  let previewTaskTier = 'auto';
   let updating = false;
   async function inspect() {
-    const raw = await actions.inspectPanelInstall(); // local manifest only
+    const raw = await resolvedActions.inspectPanelInstall(); // local manifest only
     const install = { ...raw, reasonCode: raw.reasonCode ?? (raw.canUpdate ? null : 'UPDATE_UNSUPPORTED') };
     return preview ? { ...install, canUpdate: false, reasonCode: 'PREVIEW_MODE', reason: '浏览器预览不更新真实插件。' } : install;
   }
@@ -174,13 +192,18 @@ function panelHandler({ preview, uiToken, actions }) {
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       if ([...query.keys()].some(k => k !== 'token') || query.getAll('token').length > 1) reject(400, 'INVALID_QUERY', '接口不接受查询参数。');
       if (method === 'GET') {
-        const [install, settings, overrides, runtime, updateCheck] = await Promise.all([
+        const [install, panelSettings, taskTierSetting, overrides, runtime, updateCheck] = await Promise.all([
           inspect(),
-          memorySettings ?? actions.readPanelSettings(),
-          actions.panelModelOverrides(),
+          memorySettings ?? resolvedActions.readPanelSettings(),
+          preview ? { tier: previewTaskTier } : resolvedActions.readTaskTierSetting(),
+          resolvedActions.panelModelOverrides(),
           readRuntimeInfo(preview),
           readUpdateCheckInfo(preview),
         ]);
+        const settings = {
+          model: panelSettings.model,
+          taskTier: taskTierSetting?.tier ?? 'auto',
+        };
         json(res, 200, { version: install.version || PLUGIN_VERSION, settings, overrides, install, runtime, updateCheck, csrfToken });
         return;
       }
@@ -190,12 +213,23 @@ function panelHandler({ preview, uiToken, actions }) {
       const data = await readInput(req);
       if (!matchesSecret(data.csrfToken, csrfToken)) reject(403, 'INVALID_CSRF', '面板令牌无效，请刷新后重试。');
       if (path === '/api/settings') {
-        exactKeys(data, ['csrfToken', 'model']);
-        const { model } = data;
+        exactKeys(data, ['csrfToken', 'model', 'taskTier']);
+        const { model, taskTier } = data;
         if (model !== 'auto' && !INVOCABLE_SUBAGENT_MODELS.has(model)) reject(400, 'INVALID_MODEL', '未知的子代理档位。');
-        const next = { model };
-        const settings = preview ? (memorySettings = next) : await actions.writePanelSettings(next);
-        json(res, 200, { settings, overrides: await actions.panelModelOverrides() });
+        if (typeof taskTier !== 'string' || !TASK_TIER_CHOICES.includes(taskTier)) reject(400, 'INVALID_TASK_TIER', '未知的任务规模档位。');
+        let settings;
+        if (preview) {
+          memorySettings = { model };
+          previewTaskTier = taskTier;
+          settings = { model, taskTier };
+        } else {
+          const [savedModel, savedTier] = [
+            await resolvedActions.writePanelSettings({ model }),
+            await resolvedActions.writeTaskTierSetting({ tier: taskTier }),
+          ];
+          settings = { model: savedModel.model, taskTier: savedTier.tier };
+        }
+        json(res, 200, { ok: true, settings, overrides: await resolvedActions.panelModelOverrides() });
         return;
       }
       exactKeys(data, ['csrfToken']);
@@ -205,7 +239,7 @@ function panelHandler({ preview, uiToken, actions }) {
       try {
         const install = await inspect();
         if (!install.canUpdate) reject(403, 'UPDATE_UNSUPPORTED', install.reason || '此安装不支持面板更新。');
-        const { status, version, previousVersion } = await actions.updateFromPanel(); // no caller-supplied options
+        const { status, version, previousVersion } = await resolvedActions.updateFromPanel(); // no caller-supplied options
         if (!['updated', 'current'].includes(status) || typeof version !== 'string' || typeof previousVersion !== 'string') throw new Error('Invalid update result');
         json(res, 200, { status, version, previousVersion });
       } finally { updating = false; }

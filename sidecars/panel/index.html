@@ -63,6 +63,20 @@
           <p id="model-effort"><span data-i18n="model.effortLabel">推理强度</span> <strong id="effort-value" data-i18n="effort.pending">待读取</strong></p>
           <p id="model-note" data-i18n="model.note">实际模型与可用档位取决于账户权限和宿主版本。</p>
         </div>
+        <div class="model-field tier-field">
+          <label for="task-tier" data-i18n="taskTier.label">任务规模档位</label>
+          <div class="select-wrap">
+            <select id="task-tier" aria-describedby="task-tier-note" disabled>
+              <option value="auto" data-i18n="taskTier.option.auto">auto: 自动（按输入与改动规模判定）</option>
+              <option value="S" data-i18n="taskTier.option.S">S: 小型任务（直读 2 / 直改 1 / 并发 2）</option>
+              <option value="M" data-i18n="taskTier.option.M">M: 中型任务（直读 3 / 直改 2 / 并发 5）</option>
+              <option value="L" data-i18n="taskTier.option.L">L: 大型任务（直读 5 / 直改 3 / 2 批次）</option>
+              <option value="XL" data-i18n="taskTier.option.XL">XL: 超大任务（直读 8 / 直改 4 / 3 批次）</option>
+            </select>
+            <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </div>
+        </div>
+        <p class="tier-note" id="task-tier-note" data-i18n="taskTier.note">控制主模型直读/直改/扇出配额；单轮 [SCALE=X] 与 PRO_TASK_TIER 环境变量优先于面板设置。</p>
         <p class="route-hint" id="auto-route-hint" hidden></p>
         <p class="guard-note" id="pro-guard" hidden><span data-i18n="guard.proPrefix">使用 Pro / XHigh 需用户在本轮原话中写出 </span><code>[FORCE-PRO]</code><span data-i18n="guard.proSuffix">；未授权时按默认策略回退。</span></p>
         <p class="override-banner" id="override-banner" hidden></p>

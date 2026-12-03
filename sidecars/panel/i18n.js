@@ -35,6 +35,14 @@
       'model.effortLabel': '推理强度',
       'model.note': '实际模型与可用档位取决于账户权限和宿主版本。',
 
+      'taskTier.label': '任务规模档位',
+      'taskTier.option.auto': 'auto: 自动（按输入与改动规模判定）',
+      'taskTier.option.S': 'S: 小型任务（直读 2 / 直改 1 / 并发 2）',
+      'taskTier.option.M': 'M: 中型任务（直读 3 / 直改 2 / 并发 5）',
+      'taskTier.option.L': 'L: 大型任务（直读 5 / 直改 3 / 2 批次）',
+      'taskTier.option.XL': 'XL: 超大任务（直读 8 / 直改 4 / 3 批次）',
+      'taskTier.note': '控制主模型直读/直改/扇出配额；单轮 [SCALE=X] 与 PRO_TASK_TIER 环境变量优先于面板设置。',
+
       'effort.pending': '待读取',
       'effort.auto': '跟随路由策略',
       'effort.flash_lite': '宿主默认',
@@ -124,6 +132,7 @@
 
       'errorCode.INVALID_JSON': '请求数据格式无效（JSON 解析失败）。',
       'errorCode.INVALID_MODEL': '未知的子代理模型档位。',
+      'errorCode.INVALID_TASK_TIER': '未知的任务规模档位。',
       'errorCode.SAVE_FAILED': '保存失败，请检查插件数据目录的写权限。',
       'errorCode.UPDATE_IN_PROGRESS': '更新正在进行，请勿重复提交。',
       'errorCode.UPDATE_UNSUPPORTED': '此安装不支持面板更新。',
@@ -161,6 +170,14 @@
       'model.option.inherit': 'inherit: main model',
       'model.effortLabel': 'Reasoning Effort',
       'model.note': 'Actual model and tier availability depend on account permissions and host version.',
+
+      'taskTier.label': 'Task Scale Tier',
+      'taskTier.option.auto': 'auto: Auto (infer from prompt and scope)',
+      'taskTier.option.S': 'S: Small (read 2 / write 1 / fanout 2)',
+      'taskTier.option.M': 'M: Medium (read 3 / write 2 / fanout 5)',
+      'taskTier.option.L': 'L: Large (read 5 / write 3 / 2 batches)',
+      'taskTier.option.XL': 'XL: Extra Large (read 8 / write 4 / 3 batches)',
+      'taskTier.note': 'Controls main-model read/write/fanout budgets; turn [SCALE=X] and PRO_TASK_TIER env override the panel.',
 
       'effort.pending': 'Pending',
       'effort.auto': 'Follows routing policy',
@@ -251,6 +268,7 @@
 
       'errorCode.INVALID_JSON': 'Invalid JSON request payload.',
       'errorCode.INVALID_MODEL': 'Unknown subagent model tier.',
+      'errorCode.INVALID_TASK_TIER': 'Unknown task scale tier.',
       'errorCode.SAVE_FAILED': 'Save failed; check write permissions on the plugin data directory.',
       'errorCode.UPDATE_IN_PROGRESS': 'An update is already in progress.',
       'errorCode.UPDATE_UNSUPPORTED': 'This installation does not support panel updates.',

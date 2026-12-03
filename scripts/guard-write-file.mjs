@@ -115,7 +115,7 @@ function decide() {
     // isSubAgent may have just persisted the parent inferred from the transcript.
     const parentId = String(payload.parentConversationId || payload.callerContext?.parentConversationId ||
       readSession(convId).parentConversationId || '');
-    if ((!parentId || parentId === convId) && payload._harness !== 'claude' && payload._harness !== 'codex') {
+    if ((!parentId || parentId === convId) && payload._harness !== 'claude' && payload._harness !== 'codex' && payload._harness !== 'cursor') {
       return finish({ deny: true, rule: 'parent-unresolved', reason: '【父会话关联缺失】无法安全认领源码文件。请由主控重新派单并携带父会话标识，将所需变更写入四列表格交主控合并。' });
     }
     if (parentId && parentId !== convId) {

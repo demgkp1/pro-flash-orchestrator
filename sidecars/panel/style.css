@@ -56,13 +56,15 @@ h1 { font-size: clamp(19px, 3vw, 26px); font-weight: 650; line-height: 1.32; let
 .section-icon .icon { width: 18px; height: 18px; }
 .head-copy { flex: 1 1 140px; }
 h2 { font-size: 16px; font-weight: 640; letter-spacing: .01em; line-height: 1.4; }
-.head-copy p, .feedback, .model-meta, .guard-note, .policy { font-size: 12.5px; line-height: 1.6; }
+.head-copy p, .feedback, .model-meta, .tier-note, .guard-note, .policy { font-size: 12.5px; line-height: 1.6; }
 .head-copy p { color: var(--muted); margin-top: 1px; }
 .state-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
 .state-pill[data-tone="ok"]::before { background: var(--ok); }
 .state-pill[data-tone="dirty"], .state-pill[data-tone="busy"] { color: var(--accent); border-color: var(--accent-line); }
 .state-pill[data-tone="dirty"]::before, .state-pill[data-tone="busy"]::before { background: var(--accent); }
 .model-field { display: grid; gap: 5px; color: var(--muted); font-size: 12px; font-weight: 550; }
+.tier-field { margin-top: 12px; }
+.tier-note { margin-top: 6px; color: var(--muted); overflow-wrap: anywhere; }
 .select-wrap { position: relative; min-width: 0; }
 .select-wrap > .icon { position: absolute; inset-inline-end: 9px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; pointer-events: none; color: var(--muted); }
 select { display: block; appearance: none; color: var(--ink); width: 100%; min-height: 38px; padding: 7px 30px 7px 10px; font-weight: 540; font-size: 14px; line-height: 1.4; color-scheme: inherit; background: var(--field); border: 1px solid var(--line-strong); border-radius: 7px; cursor: pointer; }

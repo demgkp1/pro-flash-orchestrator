@@ -14,8 +14,8 @@
  *      with zero permanent trajectory growth.
  */
 import fs from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import {
+  countChangedFiles,
   currentMode,
   isNativeOrchestrator,
   isSubAgent,
@@ -175,18 +175,8 @@ if (mode === 'off' || isSubAgent(payload)) {
       // An audit wakeup is the SAME user turn continuing, so tier and batch
       // counters survive it untouched.
       if (!isAuditWakeup) {
-        let changedFiles = 0;
-        const workspace = Array.isArray(payload.workspacePaths) ? payload.workspacePaths[0] : '';
-        if (workspace) {
-          // spawnSync (not execFileSync): the AGY capability probe is the
-          // only sanctioned execFileSync user, and its callers count those.
-          const git = spawnSync('git', ['status', '--porcelain'], {
-            cwd: workspace, encoding: 'utf8', timeout: 1500, windowsHide: true, maxBuffer: 256 * 1024,
-          });
-          if (!git.error && git.status === 0 && typeof git.stdout === 'string') {
-            changedFiles = git.stdout.split(/\r?\n/).filter(Boolean).length;
-          }
-        }
+        const workspace = Array.isArray(payload.workspacePaths) ? payload.workspacePaths[0] || '' : '';
+        const changedFiles = countChangedFiles(workspace);
         resolvedTier = resolveTaskTier({ input: userInput, changedFiles });
         state.taskTier = resolvedTier.tier;
         state.tierSource = resolvedTier.source;

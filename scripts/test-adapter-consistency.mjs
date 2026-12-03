@@ -86,6 +86,13 @@ test('read calls normalize consistently across harnesses', () => {
   assert.equal(cursor.conversationId, 'c3');
   // Cursor reads are observe-only: the event cannot rewrite the call.
   assert.equal(cursor.toolCall.observeOnly, true);
+
+  const cursorPre = norm({ hook_event_name: 'preToolUse', conversation_id: 'c4', tool_name: 'Read',
+    tool_input: { file_path: FILE, start_line: 11, end_line: 30 } }, 'cursor');
+  assert.equal(cursorPre.toolCall.name, 'read_file');
+  assert.equal(cursorPre.toolCall.args.AbsolutePath, FILE);
+  assert.equal(cursorPre.toolCall.args.StartLine, 11);
+  assert.equal(cursorPre.toolCall.args.EndLine, 30);
 });
 
 /* ------------------------------------------------------ write calls */

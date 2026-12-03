@@ -165,6 +165,167 @@ await test('preToolUse passes through unknown tools and MCP observe allows', () 
   assert.equal(mcp.permission, 'allow');
 });
 
+const readSession = (convId) => JSON.parse(fs.readFileSync(
+  path.join(CURSOR_HOME, 'plugin-data', 'pro-flash-orchestrator', 'sessions', `${convId}.json`), 'utf8'));
+
+await test('preToolUse(Read) soft-slices large files and beforeReadFile consumes token without double-counting', () => {
+  const conv = 'conv-read-slice';
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeSubmitPrompt', {
+    conversation_id: conv, prompt: 'implement the feature',
+  })).continue, true);
+
+  const softA = path.join(WORKSPACE, 'soft-a.js');
+  const softB = path.join(WORKSPACE, 'soft-b.js');
+  fs.writeFileSync(softA, '// line\n'.repeat(500));
+  fs.writeFileSync(softB, '// line\n'.repeat(500));
+
+  const outA = run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv, tool_name: 'Read', tool_input: { file_path: softA },
+  }));
+  assert.equal(outA.permission, 'allow');
+  assert.equal(outA.updated_input?.offset, 1);
+  assert.equal(outA.updated_input?.limit, 150);
+  assert.equal(readSession(conv).readsSinceDispatch.length, 1);
+  assert.equal(readSession(conv).pendingCursorReads.length, 1);
+
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeReadFile', {
+    conversation_id: conv, file_path: softA, content: '',
+  })).permission, 'allow');
+  assert.equal(readSession(conv).readsSinceDispatch.length, 1);
+  assert.equal(readSession(conv).pendingCursorReads.length, 0);
+
+  const outB = run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv, tool_name: 'Read', tool_input: { file_path: softB, start_line: 10, end_line: 300 },
+  }));
+  assert.equal(outB.permission, 'allow');
+  assert.equal(outB.updated_input?.start_line, 10);
+  assert.equal(outB.updated_input?.end_line, 159);
+  assert.equal(readSession(conv).readsSinceDispatch.length, 2);
+  assert.equal(readSession(conv).pendingCursorReads.length, 1);
+
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeReadFile', {
+    conversation_id: conv, file_path: softB, content: '',
+  })).permission, 'allow');
+  assert.equal(readSession(conv).readsSinceDispatch.length, 2);
+  assert.equal(readSession(conv).pendingCursorReads.length, 0);
+});
+
+await test('preToolUse(Read) sliced read in audit phase consumes auditSliceQuota once and skips regular quota', () => {
+  const conv = 'conv-audit-slice';
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeSubmitPrompt', {
+    conversation_id: conv, prompt: 'implement the feature',
+  })).continue, true);
+
+  assert.equal(run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv,
+    tool_name: 'Task',
+    tool_input: { subagent_type: 'generalPurpose', prompt: 'implement module A' },
+  })).permission, 'allow');
+  assert.equal(run('scripts/cursor-hook.mjs', base('subagentStart', {
+    conversation_id: conv,
+    parent_conversation_id: conv,
+    subagent_id: 'sub-audit-1',
+    subagent_type: 'generalPurpose',
+    task: 'implement module A',
+    subagent_model: 'inherit',
+  })).permission, 'allow');
+  assert.equal(readSession(conv).auditSliceQuota, 2);
+
+  const big = path.join(WORKSPACE, 'big.js');
+  const readOut = run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv,
+    tool_name: 'Read',
+    tool_input: { file_path: big, start_line: 1, end_line: 40 },
+  }));
+  assert.equal(readOut.permission, 'allow');
+  assert.equal(readSession(conv).auditSliceQuota, 1);
+  assert.equal(readSession(conv).readsSinceDispatch.length, 0);
+  assert.equal(readSession(conv).pendingCursorReads.length, 1);
+
+  // Follow-up beforeReadFile consumes token (does not deny oversized big.js or decrement auditSliceQuota again)
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeReadFile', {
+    conversation_id: conv, file_path: big, content: '',
+  })).permission, 'allow');
+  assert.equal(readSession(conv).auditSliceQuota, 1);
+  assert.equal(readSession(conv).readsSinceDispatch.length, 0);
+  assert.equal(readSession(conv).pendingCursorReads.length, 0);
+});
+
+await test('preToolUse(Task) + subagentStart pair counts currentBatchSpawns once', () => {
+  const conv = 'conv-spawn-dedup';
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeSubmitPrompt', {
+    conversation_id: conv, prompt: 'implement the feature',
+  })).continue, true);
+
+  for (let i = 1; i <= 5; i += 1) {
+    assert.equal(run('scripts/cursor-hook.mjs', base('preToolUse', {
+      conversation_id: conv,
+      tool_name: 'Task',
+      tool_input: { subagent_type: 'generalPurpose', prompt: 'bounded work ' + i },
+    })).permission, 'allow', 'preToolUse spawn ' + i);
+    assert.equal(readSession(conv).currentBatchSpawns, i);
+    assert.equal(readSession(conv).pendingCursorSubagents.length, 1);
+
+    assert.equal(run('scripts/cursor-hook.mjs', base('subagentStart', {
+      conversation_id: conv,
+      parent_conversation_id: conv,
+      subagent_id: 'sub-' + i,
+      subagent_type: 'generalPurpose',
+      task: 'bounded work ' + i,
+      subagent_model: 'inherit',
+    })).permission, 'allow', 'subagentStart ' + i);
+    assert.equal(readSession(conv).currentBatchSpawns, i);
+    assert.equal(readSession(conv).pendingCursorSubagents.length, 0);
+  }
+
+  assert.equal(run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv,
+    tool_name: 'Task',
+    tool_input: { subagent_type: 'generalPurpose', prompt: 'overflow' },
+  })).permission, 'deny');
+});
+
+await test('preToolUse(Shell) + beforeShellExecution records subagent command once', () => {
+  const conv = 'conv-shell-dedup';
+  for (let i = 1; i <= 2; i += 1) {
+    assert.equal(run('scripts/cursor-hook.mjs', base('preToolUse', {
+      conversation_id: conv,
+      prompt: '[FLASH-WORKER] run local tests',
+      tool_name: 'Shell',
+      tool_input: { command: 'node -v' },
+    })).permission, 'allow', 'preToolUse shell ' + i);
+    assert.equal(readSession(conv).subagentCommands.length, i);
+    assert.equal(readSession(conv).pendingCursorShells.length, 1);
+
+    assert.equal(run('scripts/cursor-hook.mjs', base('beforeShellExecution', {
+      conversation_id: conv,
+      prompt: '[FLASH-WORKER] run local tests',
+      command: 'node -v',
+      cwd: WORKSPACE,
+    })).permission, 'allow', 'beforeShellExecution ' + i);
+    assert.equal(readSession(conv).subagentCommands.length, i);
+    assert.equal(readSession(conv).pendingCursorShells.length, 0);
+  }
+
+  assert.equal(run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv,
+    prompt: '[FLASH-WORKER] run local tests',
+    tool_name: 'Shell',
+    tool_input: { command: 'node -v' },
+  })).permission, 'deny');
+});
+
+await test('Cursor subagent write is exempt from parent-unresolved deny', () => {
+  const conv = 'conv-sub-write';
+  const out = run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv,
+    prompt: '[FLASH-WORKER] edit target file',
+    tool_name: 'Write',
+    tool_input: { file_path: path.join(WORKSPACE, 'worker-out.js') },
+  }));
+  assert.equal(out.permission, 'allow');
+});
+
 /* ------------------------------------------------------------ uninstall */
 await test('uninstall strips only our hook entries', async () => {
   const { installCursor } = await import('../adapters/cursor/install.mjs');

@@ -415,6 +415,21 @@ await test('both platform ZIPs use exact independent allowlists',()=>{
  assert.equal(nativeEntries.filter(e=>!e.endsWith('/')).length,17+panelFiles.length);
  for(const file of [...updaterFiles,...panelFiles])assert(nativeEntries.includes('pro-flash-orchestrator/'+file),'AGY ZIP must retain '+file);
 });
+await test('UserPromptSubmit resolves XL tier from git changedFiles and M in empty non-git dir',()=>{
+ const repoDir=path.join(temp,'tier-git-repo');
+ fs.mkdirSync(repoDir,{recursive:true});
+ const gitInit=spawnSync('git',['init'],{cwd:repoDir,encoding:'utf8',windowsHide:true});
+ assert.equal(gitInit.status,0,gitInit.stderr);
+ for(let i=0;i<6;i++)fs.writeFileSync(path.join(repoDir,`file-${i}.txt`),`content ${i}\n`);
+ call('UserPromptSubmit',{session_id:'tier-git-xl',turn_id:'turn-xl',cwd:repoDir,prompt:'check status'});
+ const xlState=runtime.readJson(path.join(process.env.PRO_STATE_DIR,'sessions','tier-git-xl.json'));
+ assert.equal(xlState.taskTier,'XL');assert.equal(xlState.tierSource,'heuristic');
+ const emptyDir=path.join(temp,'tier-non-git-empty');
+ fs.mkdirSync(emptyDir,{recursive:true});
+ call('UserPromptSubmit',{session_id:'tier-non-git-m',turn_id:'turn-m',cwd:emptyDir,prompt:'check status'});
+ const mState=runtime.readJson(path.join(process.env.PRO_STATE_DIR,'sessions','tier-non-git-m.json'));
+ assert.equal(mState.taskTier,'M');assert.equal(mState.tierSource,'heuristic');
+});
 } finally {
  if(path.dirname(temp)!==path.resolve(os.tmpdir())||!path.basename(temp).startsWith('pfo-codex-tests-'))throw new Error('Invalid cleanup target');
  fs.rmSync(temp,{recursive:true,force:true});

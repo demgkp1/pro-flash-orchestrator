@@ -14,7 +14,7 @@ import { runInNewContext } from 'node:vm';
 import { startPanel } from '../sidecars/panel/main.mjs';
 
 const uiToken = 'simulated-host-ui-token';
-const defaults = { model: 'auto' };
+const defaults = { model: 'auto', taskTier: 'auto' };
 const overrides = { research: null, self: 'flash' };
 const install = { kind: 'installed', target: '/fixture/plugin', version: '1.0.0', canUpdate: true, reasonCode: null };
 const upgraded = { status: 'updated', version: '1.1.0', previousVersion: '1.0.0' };
@@ -22,13 +22,16 @@ const asPost = (data, headers) => ({ method: 'POST', headers: { 'Content-Type': 
 const auth = { 'X-Sidecar-Token': uiToken };
 
 async function fixture(t, { preview = false, token = uiToken, actions: extra = {} } = {}) {
-  const calls = { read: 0, inspect: 0, write: [], update: [] };
-  let saved = { ...defaults };
+  const calls = { read: 0, readTaskTier: 0, inspect: 0, write: [], writeTaskTier: [], update: [] };
+  let saved = { model: defaults.model };
+  let savedTaskTier = { tier: defaults.taskTier };
   const actions = {
     readPanelSettings() { calls.read++; return saved; },
+    readTaskTierSetting() { calls.readTaskTier++; return savedTaskTier; },
     panelModelOverrides: () => overrides,
     inspectPanelInstall() { calls.inspect++; return install; },
     writePanelSettings(next) { calls.write.push(next); return saved = { ...next }; },
+    writeTaskTierSetting(next) { calls.writeTaskTier.push(next); return savedTaskTier = { ...next }; },
     updateFromPanel(...args) { calls.update.push(args); return upgraded; },
     ...extra,
   };
@@ -130,11 +133,12 @@ test('native fetch bridge takes the iframe token and sends JSON, without exposin
   load();
   assert.deepEqual(Object.keys(win.sidecar), ['fetch']);
   const { csrfToken } = await (await win.sidecar.fetch('/api/state')).json();
-  const next = { model: 'flash_lite' };
+  const next = { model: 'flash_lite', taskTier: 'auto' };
   const result = await win.sidecar.fetch('/api/settings', { method: 'POST', body: JSON.stringify({ csrfToken, ...next }) });
   assert.equal(result.status, 200);
-  assert.deepEqual(await result.json(), { settings: next, overrides });
-  assert.deepEqual(calls.write, [next]);
+  assert.deepEqual(await result.json(), { ok: true, settings: next, overrides });
+  assert.deepEqual(calls.write, [{ model: 'flash_lite' }]);
+  assert.deepEqual(calls.writeTaskTier, [{ tier: 'auto' }]);
   await assert.rejects(win.sidecar.fetch('https://invalid.example/'), /same-origin/);
   const existing = { fetch() {} }; win.sidecar = existing; load();
   assert.equal(win.sidecar, existing); // do not replace the desktop's own bridge
@@ -145,7 +149,7 @@ test('POST requires the SDK token when configured (header before query) and an i
   const other = await fixture(t);
   const { csrfToken } = await (await get('/api/state')).json();
   const foreign = (await (await other.get('/api/state')).json()).csrfToken;
-  const payload = { csrfToken, model: 'inherit' };
+  const payload = { csrfToken, model: 'inherit', taskTier: 'auto' };
   await errorResponse(await get('/api/settings', asPost(payload)), 401);
   await errorResponse(await get(`/api/settings?token=${uiToken}`, asPost(payload, { 'X-Sidecar-Token': 'incorrect' })), 401);
   for (const wrong of [undefined, [], uiToken, foreign]) {
@@ -154,6 +158,7 @@ test('POST requires the SDK token when configured (header before query) and an i
   const ok = await get(`/api/settings?token=${uiToken}`, asPost(payload));
   assert.equal(ok.status, 200);
   assert.deepEqual(calls.write, [{ model: 'inherit' }]);
+  assert.deepEqual(calls.writeTaskTier, [{ tier: 'auto' }]);
 });
 
 test('native hosts without a UI token can save with same-origin CSRF protection', async t => {
@@ -161,7 +166,7 @@ test('native hosts without a UI token can save with same-origin CSRF protection'
   const state = await get('/api/state');
   assert.equal(state.status, 200);
   const { csrfToken } = await state.json();
-  const next = { model: 'inherit' };
+  const next = { model: 'inherit', taskTier: 'M' };
   const local = { Origin: base, 'Sec-Fetch-Site': 'same-origin' };
   await errorResponse(await get('/api/settings', asPost(next, local)), 403);
   await errorResponse(await get('/api/settings', asPost({ csrfToken, ...next }, { ...local, Origin: `${base}.invalid` })), 403);
@@ -169,8 +174,9 @@ test('native hosts without a UI token can save with same-origin CSRF protection'
   assert.deepEqual(calls.write, []);
   const saved = await get('/api/settings', asPost({ csrfToken, ...next }, local));
   assert.equal(saved.status, 200);
-  assert.deepEqual(await saved.json(), { settings: next, overrides });
-  assert.deepEqual(calls.write, [next]);
+  assert.deepEqual(await saved.json(), { ok: true, settings: next, overrides });
+  assert.deepEqual(calls.write, [{ model: 'inherit' }]);
+  assert.deepEqual(calls.writeTaskTier, [{ tier: 'M' }]);
 });
 
 test('rejects foreign origins, rebinding and same-site sibling reads; native iframe and gateway still work', async t => {
@@ -191,29 +197,54 @@ test('rejects foreign origins, rebinding and same-site sibling reads; native ifr
   assert.equal((await get('/api/settings', asPost(data, { ...auth, Origin: 'http://localhost:30000', 'Sec-Fetch-Site': 'same-origin' }))).status, 200);
 });
 
-test('one shared preference accepts each model alias without persisting role overrides', async t => {
+test('one shared preference accepts each model alias and taskTier without persisting role overrides', async t => {
   const { calls, get } = await fixture(t);
   const { csrfToken } = await (await get('/api/state')).json();
   const models = ['auto', 'flash_lite', 'flash', 'pro', 'inherit'];
+  const taskTiers = ['auto', 'S', 'M', 'L', 'XL'];
+  const expectedWrites = [];
+  const expectedTierWrites = [];
   for (const model of models) {
-    const saved = await get('/api/settings', asPost({ csrfToken, model }, auth));
+    const next = { model, taskTier: 'auto' };
+    const saved = await get('/api/settings', asPost({ csrfToken, ...next }, auth));
     assert.equal(saved.status, 200, model);
-    assert.deepEqual(await saved.json(), { settings: { model }, overrides });
+    assert.deepEqual(await saved.json(), { ok: true, settings: next, overrides });
     const state = await (await get('/api/state')).json();
     assert.deepEqual({ version: state.version, settings: state.settings, overrides: state.overrides, install: state.install, csrfToken: state.csrfToken },
-      { version: install.version, settings: { model }, overrides, install, csrfToken });
+      { version: install.version, settings: next, overrides, install, csrfToken });
+    expectedWrites.push({ model });
+    expectedTierWrites.push({ tier: 'auto' });
   }
-  assert.deepEqual(calls.write, models.map(model => ({ model })));
+  for (const taskTier of taskTiers) {
+    const next = { model: 'flash', taskTier };
+    const saved = await get('/api/settings', asPost({ csrfToken, ...next }, auth));
+    assert.equal(saved.status, 200, taskTier);
+    assert.deepEqual(await saved.json(), { ok: true, settings: next, overrides });
+    const state = await (await get('/api/state')).json();
+    assert.deepEqual(state.settings, next);
+    expectedWrites.push({ model: 'flash' });
+    expectedTierWrites.push({ tier: taskTier });
+  }
+  assert.deepEqual(calls.write, expectedWrites);
+  assert.deepEqual(calls.writeTaskTier, expectedTierWrites);
 });
 
-test('settings reject legacy pairs, extra fields and invalid models; JSON and byte limits precede actions', async t => {
+test('settings reject legacy pairs, extra fields, invalid models and invalid taskTier without writing; JSON and byte limits precede actions', async t => {
   const { calls, get, base } = await fixture(t);
   const { csrfToken } = await (await get('/api/state')).json();
   for (const [path, data, code] of [
     ['/api/settings', null, 'INVALID_JSON'], ['/api/settings', [], 'INVALID_JSON'], ['/api/settings', { csrfToken }, 'INVALID_PAYLOAD'],
+    ['/api/settings', { csrfToken, model: 'auto' }, 'INVALID_PAYLOAD'],
+    ['/api/settings', { csrfToken, taskTier: 'L' }, 'INVALID_PAYLOAD'],
     ['/api/settings', { csrfToken, research: 'flash', self: 'inherit' }, 'INVALID_PAYLOAD'],
     ['/api/settings', { csrfToken, ...defaults, self: 'pro' }, 'INVALID_PAYLOAD'], ['/api/settings', { csrfToken, ...defaults, overrides }, 'INVALID_PAYLOAD'],
-    ['/api/settings', { csrfToken, model: 'xhigh' }, 'INVALID_MODEL'], ['/api/settings', { csrfToken, model: [] }, 'INVALID_MODEL'],
+    ['/api/settings', { csrfToken, model: 'xhigh', taskTier: 'auto' }, 'INVALID_MODEL'], ['/api/settings', { csrfToken, model: [], taskTier: 'auto' }, 'INVALID_MODEL'],
+    ['/api/settings', { csrfToken, model: 'bad', taskTier: 'XXL' }, 'INVALID_MODEL'],
+    ['/api/settings', { csrfToken, model: 'auto', taskTier: 'XXL' }, 'INVALID_TASK_TIER'],
+    ['/api/settings', { csrfToken, model: 'auto', taskTier: 'l' }, 'INVALID_TASK_TIER'],
+    ['/api/settings', { csrfToken, model: 'auto', taskTier: 123 }, 'INVALID_TASK_TIER'],
+    ['/api/settings', { csrfToken, model: 'auto', taskTier: null }, 'INVALID_TASK_TIER'],
+    ['/api/settings', { csrfToken, model: 'auto', taskTier: [] }, 'INVALID_TASK_TIER'],
     ['/api/settings', { csrfToken, ...defaults, ['__proto__']: {} }, 'INVALID_PAYLOAD'], ['/api/settings?model=pro', { csrfToken, ...defaults }, 'INVALID_QUERY'],
     ['/api/update', { csrfToken, target: '/tmp' }, 'INVALID_PAYLOAD'], ['/api/update', { csrfToken, url: 'https://invalid.example' }, 'INVALID_PAYLOAD'],
     ['/api/update?command=test', { csrfToken }, 'INVALID_QUERY'], ['/api/update?token=a&token=b', { csrfToken }, 'INVALID_QUERY'],
@@ -226,10 +257,15 @@ test('settings reject legacy pairs, extra fields and invalid models; JSON and by
   assert.equal(typeof big.json.error, 'string');
   assert.equal(big.json.code, 'PAYLOAD_TOO_LARGE');
   assert.deepEqual(calls.write, []);
+  assert.deepEqual(calls.writeTaskTier, []);
   assert.deepEqual(calls.update, []);
   const brokenSave = await fixture(t, { actions: { writePanelSettings() { throw new Error('disk full'); } } });
   const brokenToken = (await (await brokenSave.get('/api/state')).json()).csrfToken;
-  await errorResponse(await brokenSave.get('/api/settings', asPost({ csrfToken: brokenToken, model: 'flash' }, auth)), 500, 'SAVE_FAILED');
+  await errorResponse(await brokenSave.get('/api/settings', asPost({ csrfToken: brokenToken, model: 'flash', taskTier: 'L' }, auth)), 500, 'SAVE_FAILED');
+  assert.deepEqual(brokenSave.calls.writeTaskTier, []);
+  const brokenTierSave = await fixture(t, { actions: { writeTaskTierSetting() { throw new Error('disk full'); } } });
+  const brokenTierToken = (await (await brokenTierSave.get('/api/state')).json()).csrfToken;
+  await errorResponse(await brokenTierSave.get('/api/settings', asPost({ csrfToken: brokenTierToken, model: 'flash', taskTier: 'L' }, auth)), 500, 'SAVE_FAILED');
 });
 
 test('only one update enters at a time, errors release the lock and the updater gets no user arguments', async t => {
@@ -267,18 +303,36 @@ test('browser preview persists only until close, serves no host bridge and never
   assert.deepEqual(runtime, { hasHydrogen: true, capabilitySource: 'preview', hydrogenId: null });
   assert.deepEqual(updateCheck, { latestVersion: null, releaseUrl: null, checkedAt: null });
   assert.deepEqual(settings, defaults);
-  const next = { model: 'pro' };
+  const next = { model: 'pro', taskTier: 'L' };
   const r = await get('/api/settings', asPost({ csrfToken, ...next }, { Origin: base }));
   assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), { settings: next, overrides });
+  assert.deepEqual(await r.json(), { ok: true, settings: next, overrides });
   assert.deepEqual((await (await get('/api/state')).json()).settings, next);
   await errorResponse(await get('/api/update', asPost({ csrfToken })), 403, 'UPDATE_UNSUPPORTED');
   await errorResponse(await get('/api/settings', asPost({ csrfToken, ...next }, { Origin: 'http://127.0.0.1:9', 'Sec-Fetch-Site': 'same-origin' })), 403, 'FORBIDDEN_ORIGIN');
   const independent = await fixture(t, { preview: true });
   assert.deepEqual((await (await independent.get('/api/state')).json()).settings, defaults);
   assert.equal(calls.read, 1);
+  assert.equal(calls.readTaskTier, 0);
   assert.deepEqual(calls.write, []);
+  assert.deepEqual(calls.writeTaskTier, []);
   assert.deepEqual(calls.update, []);
+});
+
+test('startPanel falls back to installed task-tier actions when custom actions omit them', async t => {
+  const customActions = {
+    readPanelSettings: () => ({ model: 'flash' }),
+    panelModelOverrides: () => overrides,
+    inspectPanelInstall: () => install,
+    writePanelSettings: next => ({ ...next }),
+    updateFromPanel: () => upgraded,
+  };
+  const server = await startPanel({ port: 0, preview: false, uiToken, actions: customActions });
+  t.after(() => new Promise((done, fail) => { server.close(err => err ? fail(err) : done()); server.closeAllConnections(); }));
+  const { port } = server.address();
+  const state = await (await fetch(`http://127.0.0.1:${port}/api/state`)).json();
+  assert.equal(state.settings.model, 'flash');
+  assert.ok(['auto', 'S', 'M', 'L', 'XL'].includes(state.settings.taskTier));
 });
 
 test('CLI without the native environment never listens; bad arguments and partial host configuration fail closed', () => {
@@ -338,12 +392,13 @@ test('native CLI honors host-assigned port and UI token without a sidecar_sdk re
   const url = `http://127.0.0.1:${port}`;
   const state = await (await fetch(`${url}/api/state`)).json();
   assert.equal(typeof state.csrfToken, 'string');
-  assert.deepEqual(Object.keys(state.settings), ['model']);
+  assert.deepEqual(Object.keys(state.settings).sort(), ['model', 'taskTier']);
   assert.deepEqual(state.overrides, { research: 'inherit', self: 'flash_lite' });
   assert.equal(JSON.stringify(state).includes(uiToken), false);
-  const invalid = { csrfToken: state.csrfToken, model: false };
+  const invalid = { csrfToken: state.csrfToken, model: false, taskTier: 'auto' };
   await errorResponse(await fetch(`${url}/api/settings`, asPost(invalid)), 401, 'UNAUTHORIZED');
   await errorResponse(await fetch(`${url}/api/settings`, asPost(invalid, auth)), 400, 'INVALID_MODEL');
+  await errorResponse(await fetch(`${url}/api/settings`, asPost({ csrfToken: state.csrfToken, model: 'auto', taskTier: 'XXL' }, auth)), 400, 'INVALID_TASK_TIER');
   child.kill('SIGTERM');
   await closed;
 });

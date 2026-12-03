@@ -8,12 +8,16 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const token = 'ui-smoke-only';
 const currentVersion = '0.8.0', nextVersion = '0.8.1';
-let settings = { model: 'auto' }, overrides = { research: null, self: 'flash_lite' };
+let settings = { model: 'auto', taskTier: 'auto' }, overrides = { research: null, self: 'flash_lite' };
 let install = { kind: 'workspace', target: '/示例工作区/.gemini/plugins/pro-flash-orchestrator', version: currentVersion, canUpdate: true };
 let saveError = true, updateResult = 'error', updateGate, releaseUpdate;
 const actions = {
-  readPanelSettings: () => settings, panelModelOverrides: () => overrides, inspectPanelInstall: () => install,
-  writePanelSettings(next) { if (saveError) throw Error('fixture write failure'); return (settings = { ...next }); },
+  readPanelSettings: () => ({ model: settings.model }),
+  readTaskTierSetting: () => ({ tier: settings.taskTier }),
+  panelModelOverrides: () => overrides,
+  inspectPanelInstall: () => install,
+  writePanelSettings(next) { if (saveError) throw Error('fixture write failure'); settings = { ...settings, model: next.model }; return { model: settings.model }; },
+  writeTaskTierSetting(next) { if (saveError) throw Error('fixture write failure'); settings = { ...settings, taskTier: next.tier }; return { tier: settings.taskTier }; },
   async updateFromPanel() {
     if (updateResult === 'error') throw Error('fixture update failure');
     if (updateResult === 'current') return { status: 'current', version: install.version, previousVersion: install.version };
@@ -39,7 +43,7 @@ try {
   const page = await context.newPage();
   page.on('pageerror', e => errors.push(e.message));
   page.on('request', r => { if (new URL(r.url()).pathname.startsWith('/api/')) requests.push(r); });
-  const $ = id => page.locator(`#${id}`), model = $('model'), policy = page.locator('details > summary');
+  const $ = id => page.locator(`#${id}`), model = $('model'), taskTier = $('task-tier'), policy = page.locator('details > summary');
   const langBtn = lang => page.locator(`.lang-switch button[data-lang="${lang}"]`);
   const message = (id, text) => $(id).filter({ hasText: text }).waitFor();
   const dirty = () => message('save-state', '未保存');
@@ -52,15 +56,17 @@ try {
   const { csrfToken } = await (await requests[0].response()).json();
   assert.equal(await $('panel-version').innerText(), `v${currentVersion}`);
   assert.equal(await model.inputValue(), 'auto');
+  assert.equal(await taskTier.inputValue(), 'auto');
   assert.equal(await $('auto-route-hint').isVisible(), true);
   pass('preload bridge precedes app; authenticated local state GET only');
 
-  assert.equal(await page.locator('select, input, [role="combobox"], [role="tab"]').count(), 1);
+  assert.equal(await page.locator('select, input, [role="combobox"], [role="tab"]').count(), 2);
   assert.deepEqual(await model.locator('option').evaluateAll(options => options.map(o => [o.value, o.label])), [
     ['auto', '自动（按路由策略）'], ['flash_lite', 'flash_lite: gemini 3.5 flash-lite'],
     ['flash', 'flash: gemini 4 hydrogen (high)'], ['pro', 'pro: gemini 4 hydrogen (xhigh)'],
     ['inherit', 'inherit: 继承主模型'],
   ]);
+  assert.deepEqual(await taskTier.locator('option').evaluateAll(options => options.map(o => o.value)), ['auto', 'S', 'M', 'L', 'XL']);
   assert.equal(await $('effort-value').innerText(), '跟随路由策略');
   for (const [value, effort] of [['flash_lite', '宿主默认'], ['flash', 'High'], ['inherit', '继承主模型'], ['pro', 'XHigh']]) {
     await model.selectOption(value); await dirty();
@@ -68,20 +74,22 @@ try {
     assert.equal(await $('pro-guard').isVisible(), value === 'pro');
     assert.equal(await $('auto-route-hint').isHidden(), true);
   }
+  await taskTier.selectOption('L'); await dirty();
   assert.match(await $('pro-guard').innerText(), /\[FORCE-PRO\]/);
   assert.equal(await $('override-banner').isVisible(), true);
   assert.equal(await $('override-badge').isVisible(), true);
   await policy.click(); await message('override-note', '执行 flash_lite'); await policy.click();
   assert.equal(await $('update').isDisabled(), true);
   assert.equal(mutations().length, 0);
-  pass('single model picker, exact labels/order, read-only reasoning and environment state, Pro guard');
+  pass('model and task-tier pickers, exact labels/order, read-only reasoning and environment state, Pro guard');
 
   await $('save').click(); await message('settings-feedback', '草稿已保留');
-  assert.equal(await model.inputValue(), 'pro'); assert.deepEqual(settings, { model: 'auto' });
+  assert.equal(await model.inputValue(), 'pro'); assert.equal(await taskTier.inputValue(), 'L');
+  assert.deepEqual(settings, { model: 'auto', taskTier: 'auto' });
   saveError = false; overrides = { research: 'pro', self: null };
   await $('save').click(); await message('settings-feedback', '已保存模型档位');
-  assert.deepEqual(mutations().at(-1).postDataJSON(), { csrfToken, model: 'pro' });
-  assert.deepEqual(settings, { model: 'pro' });
+  assert.deepEqual(mutations().at(-1).postDataJSON(), { csrfToken, model: 'pro', taskTier: 'L' });
+  assert.deepEqual(settings, { model: 'pro', taskTier: 'L' });
   await policy.click(); await message('override-note', '调研 pro'); await policy.click();
   if (process.env.PANEL_SCREENSHOT) {
     await page.setViewportSize({ width: 420, height: 480 });
@@ -90,17 +98,18 @@ try {
   }
   const beforeReset = mutations().length;
   await $('reset').click(); await dirty(); assert.equal(mutations().length, beforeReset);
-  assert.equal(await model.inputValue(), 'auto'); assert.equal(await $('pro-guard').isVisible(), true);
+  assert.equal(await model.inputValue(), 'auto'); assert.equal(await taskTier.inputValue(), 'auto');
+  assert.equal(await $('pro-guard').isVisible(), true);
   assert.equal(await $('auto-route-hint').isVisible(), true);
-  await $('discard').click(); assert.equal(await model.inputValue(), 'pro');
+  await $('discard').click(); assert.equal(await model.inputValue(), 'pro'); assert.equal(await taskTier.inputValue(), 'L');
   overrides = { research: null, self: null };
   await $('reset').click(); await $('save').click(); await message('settings-feedback', '已保存模型档位');
-  assert.deepEqual(settings, { model: 'auto' });
+  assert.deepEqual(settings, { model: 'auto', taskTier: 'auto' });
   assert.equal(await $('pro-guard').isHidden(), true);
   assert.equal(await $('override-banner').isHidden(), true);
   assert.equal(await $('override-badge').isHidden(), true);
   assert.equal(mutations().length, beforeReset + 1);
-  pass('save failures keep drafts; reset and discard stay local; save sends only model and CSRF and refreshes overrides');
+  pass('save failures keep drafts; reset and discard stay local; save sends model, taskTier and CSRF and refreshes overrides');
 
   await $('update').click(); await message('update-feedback', '更新未确认');
   assert.equal(await $('reload').isHidden(), true); assert.equal(await $('install-version').innerText(), `v${currentVersion}`);
@@ -111,7 +120,7 @@ try {
   updateResult = 'updated';
   const updateRequest = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/update'));
   await $('update').click(); await message('update-label', '更新中');
-  assert.equal(await $('update').isDisabled(), true); assert.equal(await model.isDisabled(), true);
+  assert.equal(await $('update').isDisabled(), true); assert.equal(await model.isDisabled(), true); assert.equal(await taskTier.isDisabled(), true);
   assert.deepEqual((await updateRequest).postDataJSON(), { csrfToken });
   releaseUpdate(); await $('reload').waitFor(); await message('install-version', `v${nextVersion}`);
   assert.equal(await $('reload-lock-hint').isVisible(), true);
@@ -146,7 +155,7 @@ try {
     contentType: 'application/json',
     body: JSON.stringify({
       version: currentVersion,
-      settings: { model: 'auto' },
+      settings: { model: 'auto', taskTier: 'auto' },
       overrides: { research: null, self: null },
       install: { kind: 'git', target: '/repo', version: currentVersion, canUpdate: false, reasonCode: 'GIT_CHECKOUT' },
       runtime: { hasHydrogen: true, capabilitySource: 'cache', hydrogenId: null },
@@ -189,7 +198,7 @@ try {
     await page.keyboard.press('Escape');
   }
   assert.equal(await $('reset').isVisible(), true); assert.equal(mutations().length, postCount);
-  await $('discard').click(); assert.equal(await model.inputValue(), 'auto');
+  await $('discard').click(); assert.equal(await model.inputValue(), 'auto'); assert.equal(await taskTier.inputValue(), 'auto');
   assert.deepEqual(errors, []); assert.deepEqual(outside, []);
   pass('recoverable load errors, browser preview, unsupported installs and readable narrow-screen model labels');
   console.log(`${count} browser smoke groups passed.`);
