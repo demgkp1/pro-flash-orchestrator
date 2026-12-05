@@ -5,9 +5,9 @@ A lifecycle-hook orchestration engine for Google Antigravity, with an independen
 Designed for universal software engineering, code review, bug diagnosis, refactoring, and document exploration. It keeps the flagship model (Pro) focused on architectural decisions and benchmark implementations while offloading exploration, peripheral expansion, and tests to a lightweight worker (Flash / Hydrogen) via deterministic physical hooks.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-v0.8.1-blue.svg)](https://github.com/demgkp1/pro-flash-orchestrator)
+[![Version](https://img.shields.io/badge/Version-v0.9.0-blue.svg)](https://github.com/demgkp1/pro-flash-orchestrator)
 [![Platform](https://img.shields.io/badge/Platform-Antigravity%20%7C%20Codex%20%7C%20Claude%20Code%20%7C%20Cursor-lightgrey.svg)](#multi-platform-support--acceptance-status)
-[![Tests (v0.7.6)](https://img.shields.io/badge/Doctor%20v0.7.6-117%2F117%20Passed-green.svg)](#diagnostics--tests)
+[![Tests (v0.9.0)](https://img.shields.io/badge/Doctor%20v0.9.0-117%2F117%20Passed-green.svg)](#diagnostics--tests)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -59,11 +59,12 @@ Relying solely on a flagship model in long-running sessions causes two bottlenec
 
 ---
 
-## What's New in v0.9.0 (In Development)
+## What's New in v0.9.0
 
-- **Multi-Platform Adapter Architecture & Capability Grading (`L2` / `L1` / `L0`)**: Expands beyond Antigravity with a shared harness adapter contract (`HARNESS_ADAPTERS`), a **Cursor** (`L1` hybrid) adapter (`adapters/cursor/`), and a platform-neutral generic Skill pack (`skill-pack/`, `L0` soft constraints) for Copilot and other agents without native lifecycle hooks.
-- **Dynamic Task-Scale Tiers (`S` / `M` / `L` / `XL`)**: Replaces fixed quotas with deterministic scale resolution (`[SCALE=X]` turn marker → `PRO_TASK_TIER` env → panel **Task Scale Tier** setting → heuristic via file count/keywords, or `PRO_TIER_AUTO=0` fallback to `M`), single in-turn auto-escalation for heuristic tiers, and `flash-main-relaxed` 2× direct read/write multipliers.
-- **Side Panel Task Scale Selector**: The Antigravity side panel adds a **Task Scale Tier** (`auto` / `S` / `M` / `L` / `XL`) setting persisted to `task-tier.json` alongside `worker-settings.json`.
+- **Multi-Platform Adapter Contract (`HARNESS_ADAPTERS`) & Capability Grading (`L2` / `L1` / `L0`)**: Formalizes cross-platform payload normalization and capability declarations across Antigravity (`L2`), Codex (`L2`), Claude Code (`L2`), Cursor (`L1`), and a platform-neutral generic Skill pack (`skill-pack/`, `L0` soft constraints) for Windsurf, Cline, Roo Code, Gemini CLI, Aider, Copilot, and other `SKILL.md`-compatible agents.
+- **Cursor `L1` Adapter (`adapters/cursor/`)**: Ships a self-contained installer/uninstaller, `doctor.mjs` diagnostics, `report.mjs` telemetry, dual-event deduplication in `scripts/cursor-hook.mjs`, full edit-tool coverage, and `L1` boundary documentation (`docs/cursor-capabilities.md`).
+- **Dynamic Task-Scale Tiers (`S` / `M` / `L` / `XL`)**: Replaces fixed quotas with deterministic scale resolution (`[SCALE=X]` turn marker → `PRO_TASK_TIER` env → panel **Task Scale** setting in `task-tier.json` → heuristic via file count/keywords, or `PRO_TIER_AUTO=0` fallback to `M`), single in-turn auto-escalation for heuristic tiers (preserved across system/audit wakeups), `M`-tier parity with v0.8.1, and `flash-main-relaxed` 2× direct read/write multipliers.
+- **Redesigned Flat Side Panel UI**: Features a top **"Current Effective" (`当前生效`)** status bar, native radio **segmented sliding controls** for both Worker model tier and Task Scale tier, a **floating frosted-glass save bar**, middle-truncated install paths with one-click copy, adaptive dark/light themes, and `中 / EN` bilingual switching. See the bilingual [release notes](docs/releases/v0.9.0.md).
 
 ---
 
@@ -139,10 +140,12 @@ Relying solely on a flagship model in long-running sessions causes two bottlenec
 
 ## Quick Install & Git-free Upgrade
 
-v0.8.1 release assets:
+v0.9.0 release assets:
 
-- [pro-flash-orchestrator-antigravity-v0.8.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.8.1/pro-flash-orchestrator-antigravity-v0.8.1.zip) (rooted at `pro-flash-orchestrator/`)
-- [pro-flash-orchestrator-codex-v0.8.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.8.1/pro-flash-orchestrator-codex-v0.8.1.zip) (rooted at `pro-flash-orchestrator-codex/`, containing `plugins/pro-flash-orchestrator/`)
+- [pro-flash-orchestrator-antigravity-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-antigravity-v0.9.0.zip) (rooted at `pro-flash-orchestrator/`)
+- [pro-flash-orchestrator-codex-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-codex-v0.9.0.zip) (rooted at `pro-flash-orchestrator-codex/`, containing `plugins/pro-flash-orchestrator/`)
+- [pro-flash-orchestrator-cursor-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-cursor-v0.9.0.zip) (rooted at `pro-flash-orchestrator/`, standalone Cursor `L1` adapter)
+- [pro-flash-orchestrator-skill-pack-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-skill-pack-v0.9.0.zip) (rooted at `pro-flash-orchestrator/`, generic `L0` Skill pack)
 
 ### Option 1: Git-free Online / Offline Upgrade (Release Users)
 
@@ -151,7 +154,7 @@ v0.8.1 release assets:
 node "<install-directory>/scripts/update.mjs"
 
 # Offline upgrade from a local ZIP archive
-node "<install-directory>/scripts/update.mjs" --zip "path/to/pro-flash-orchestrator-antigravity-v0.8.1.zip"
+node "<install-directory>/scripts/update.mjs" --zip "path/to/pro-flash-orchestrator-antigravity-v0.9.0.zip"
 
 # Preview changes without writing
 node "<install-directory>/scripts/update.mjs" --dry-run
@@ -234,10 +237,10 @@ constraints, no interception — never marketed as guarding).
 | Platform | Level | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | **Google Antigravity** | **L2** | **Primary (Full Support)** | Production-verified lifecycle hooks, AGY `v1.5.11+` tier routing, Audit slice budget, and Git-free `update.mjs`. |
-| **OpenAI Codex CLI** | **L2** | **Staged Native Acceptance** | Independently packaged (`pro-flash-orchestrator-codex-v0.8.1.zip`). Six user-native hooks have been reviewed as trusted and desktop `PreToolUse` observed, but full native guard coverage and end-to-end native worker dispatch remain pending. **Not claimed as fully live-usable.** See [Codex acceptance evidence](docs/codex-acceptance-v0.5.2.md). |
+| **OpenAI Codex CLI** | **L2** | **Staged Native Acceptance** | Independently packaged (`pro-flash-orchestrator-codex-v0.9.0.zip`). Six user-native hooks have been reviewed as trusted and desktop `PreToolUse` observed, but full native guard coverage and end-to-end native worker dispatch remain pending. **Not claimed as fully live-usable.** See [Codex acceptance evidence](docs/codex-acceptance-v0.5.2.md). |
 | **Claude Code** | **L2** | **Template Only** | Hook template provided in `hooks/claude-settings-hooks.json`; not live-validated. |
-| **Cursor** | **L1** | **Adapter included** | Hooks hard-guard shell commands, tool-call deny, subagent fan-out and oversized reads; the dispatch contract, same-batch file mutex and worker model choice are rules-only (no subagent identity in hook payloads). Probe and grading: [docs/cursor-capabilities.md](docs/cursor-capabilities.md). |
-| **Other agents (Copilot, etc.)** | **L0** | **Generic Skill pack** | Platform-neutral Agent Skills package in [`skill-pack/`](skill-pack/) — workflow, tier quotas and contracts as soft constraints only. |
+| **Cursor** | **L1** | **Adapter included** | Independently packaged (`pro-flash-orchestrator-cursor-v0.9.0.zip`). Hooks hard-guard shell commands, tool-call deny, subagent fan-out and oversized reads; the dispatch contract, same-batch file mutex and worker model choice are rules-only (no subagent identity in hook payloads). Probe and grading: [docs/cursor-capabilities.md](docs/cursor-capabilities.md). |
+| **Other agents (Copilot, etc.)** | **L0** | **Generic Skill pack** | Independently packaged (`pro-flash-orchestrator-skill-pack-v0.9.0.zip`, [`skill-pack/`](skill-pack/)) — workflow, tier quotas and contracts as soft constraints only. |
 
 ### Codex Standalone Setup
 
@@ -247,7 +250,7 @@ Once the first stable marketplace publication is available, install or migrate f
 node scripts/install.mjs --platform codex --git
 ```
 
-For an explicit local fallback, extract `pro-flash-orchestrator-codex-v0.8.1.zip`, enter its marketplace root, and run:
+For an explicit local fallback, extract `pro-flash-orchestrator-codex-v0.9.0.zip`, enter its marketplace root, and run:
 
 ```bash
 node install.mjs --local
@@ -342,7 +345,7 @@ pro-flash-orchestrator/
 ├── docs/                          # INSTALL template, design specs, audits & acceptance evidence
 ├── hooks/                         # Claude Code, Codex CLI & Cursor hook configurations
 ├── hooks.json                     # Antigravity lifecycle hook routing
-├── plugin.json                    # Antigravity plugin manifest (v0.8.1)
+├── plugin.json                    # Antigravity plugin manifest (v0.9.0)
 ├── rules/AGENTS.md                # Persistent architect & worker rules (mirrored at root AGENTS.md)
 ├── runtime-files.json             # Runtime distribution allowlist
 ├── sidecars/panel/                # Antigravity bilingual settings & update side panel

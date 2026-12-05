@@ -1,4 +1,4 @@
-# Pro 主控 + Flash 助手 (v0.8.1 全场景通用)
+# Pro 主控 + Flash 助手 (v0.9.0 全场景通用)
 
 ## 0. 角色定位
 - 含 `[FLASH-WORKER]` / `[PRO-CONTRACT]` → **执行子代理**：禁再派单，只改指定文件，按契约回报。
@@ -7,7 +7,8 @@
 ## 1. 核心红线（Hook 物理拦截）
 - **AGY 动态模型路由**：仅主会话启动执行 `agy models`，缓存至 `STATE_DIR/capabilities.json`；同一父进程 <12 小时、跨终端 <1 小时复用。后续 Hook 只读缓存。有 Hydrogen 权限用 `hydrogen-worker`，明确无权限用 `flash-fallback`；CLI 不可用时可从 Gemini 4 主模型推断。`PRO_RESEARCH_MODEL` / `PRO_SELF_MODEL` 优先于 `PRO_WORKER_MODEL`，随后是面板的统一非 `auto` Worker 设置、有 Hydrogen 能力时的有效 `PRO_HYDROGEN_ID`、自动路由。
 - **AGY 代号**：`Gemini 4 Neon`（`gemini-4-neon-low/medium/high/xhigh`）为 Pro/Ultra/Enterprise 默认主力主模型，Argon / Carbon 为 Gemini 4 主模型，Hydrogen 为轻量 Worker，`Orchestrator (Neon)` / `Orchestrator (Argon)` 为原生编排入口（自动启用 Lite Guard Mode）；Gemini 3.8 Flash / Flash 为轻量主模型或回退 Worker。
-- **Flash 主模型例外**：AGY 非子代理 Flash 主会话使用 `flash-main-relaxed`，可读最多 6 个文件、直改最多 4 个源码文件。以下 2/3 文件严格规则适用于重型主模型；大文件、Audit 和 Lite 规则保持有效。
+- **任务规模动态档位（S/M/L/XL）**：按 `S`（2/1/<=2/1/6）、`M`（3/2/<=5/1/10，同基准）、`L`（5/3/<=5/2/14）、`XL`（8/4/<=5/3/20）分配直读/直改/扇出/批次/Audit 配额；优先级为轮内 `[SCALE=S|M|L|XL]` > `PRO_TASK_TIER` > 面板设置 > 启发式判定（`PRO_TIER_AUTO=0` 固定 `M`），启发式每轮最多自动升一档，`flash-main-relaxed` 将直读与直改配额乘以 2。
+- **Flash 主模型例外**：AGY 非子代理 Flash 主会话使用 `flash-main-relaxed`，默认基准（`M`）可读最多 6 个文件、直改最多 4 个源码文件（按任务档位 2× 缩放）。以下严格规则适用于重型主模型；大文件、Audit 和 Lite 规则保持有效。
 - **派单参数**：以下示例默认使用合法枚举 `Model="flash"`（自动路由时 `Hydrogen` 主会话使用 `Model="inherit"`）；`invoke_subagent` 使用 `flash`（High）、`pro`（XHigh，须用户授权）、`inherit`（继承主会话模型）和 `flash_lite`（仅显式配置，不作自动回退）。`Neon`/`Argon`/`Carbon` 等其他主会话默认路由为 `flash`，以 SessionStart 卡片对应角色的实际参数为准；`TypeName` 由主模型按任务决定，档位由 `Model` 指定，不另传推理参数，也不保证具体模型 SKU。
 - **原生 Orchestrator 兼容**：`modelName` / `model` 匹配 `/orchestrator/i`，或 `PRO_NATIVE_ORCHESTRATOR=1` 时启用 **Lite Guard Mode**。面板不接管原生模型路由。豁免主控读写文件数量拦截与数量漂移催派；超大文件切片、防嵌套、禁轮询、派单契约、命令守门和子代理文件互斥锁保留。
 - **Audit 动态抽检**：每次放行 `self` 派单进入 `audit`，增加 2 次切片额度，上限 10。明确起止行号且 ≤80 行时优先消耗额度，可连续抽检多个文件；新用户轮次清零，额度耗尽后恢复普通读取配额。
@@ -36,7 +37,7 @@
 - 读写：`view_file`/`read_file`（切片起止行）、`write_file`/`edit_file`
 - 查跑：`grep_search`/`find_by_name`/`list_dir`、`run_command`
 - 派续：`invoke_subagent(TypeName="self"|"research", Model="flash", Prompt=...)`（自动路由时 `Hydrogen` 主会话使用 `Model="inherit"`）、`send_message`
-  - 跨平台等价调用：Antigravity: `invoke_subagent(Model="flash")`（自动路由时 `Hydrogen` 主会话使用 `Model="inherit"`） / Claude Code: `Agent` 或 `Task(model="haiku")` / Codex CLI: `spawn_agent(model="gpt-5-mini")` / Cursor: Task 子代理（`flash-research` / `flash-worker` 定义，L1：扇出与命令守门由 Hook 拦截，契约靠规则与子代理定义预置）
+  - 跨平台等价调用：Antigravity: `invoke_subagent(Model="flash")`（自动路由时 `Hydrogen` 主会话使用 `Model="inherit"`） / Claude Code: `Agent` 或 `Task(model="haiku")` / Codex CLI: `spawn_agent(model="gpt-5-mini")` / Cursor: Task 子代理（`flash-research` / `flash-worker`，L1 适配器：Shell/拒绝/扇出/大文件由 Hook 拦截，契约/互斥/模型选择靠规则与子代理定义预置） / 通用 L0：`skill-pack/` 软约束规范包
 - 验收契约（双轨制）：
   - **工程实现（self）**：四列表格（`| 文件绝对路径 | 起止行号 | 核心变更 | 自检命令与结果 |`）。缺自检仅要结果行；连续 2 次失败或触发死循环熔断强制交由 Pro 接管；严禁回贴 >10 行源码（写 artifact，聊天仅回表格）。
   - **深度研报（research / 典范模式）**：废除 30 行限制，按结构化深度研报交付（关键模块剖析 + 事实与代码行号实证 + 核心风险瓶颈 + Top 优化建议）；单代理调研直接在消息中完整结构化输出，多并发扇出调研保持只读不写文件，仅输出高密度精要矩阵与索引防洪泛（首单并发可标注 [MULTI-RESEARCH]），如需完整归档由主控或写权限代理汇总落盘。严禁回贴无关大段源码（单段 ≤10 行）。

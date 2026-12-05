@@ -6,7 +6,7 @@
 
 ### 1. Release 用户免 Git 一键在线升级（推荐）
 
-v0.8.1 起，在 Antigravity App 打开 **Plugins → pro-flash-orchestrator**，在 **Pro-Flash Orchestrator** 面板（支持右上角 `中 / EN` 语言切换）中选择并保存一项统一的 Worker 档位（**Auto / 自动** 恢复默认），也可点击 **获取最新版本 / Check for updates** 升级。主模型按任务决定 `research` 或 `self`，角色环境变量仍可覆盖统一档位。面板未显示时，先启用插件及其 sidecar，再重载 App。
+v0.9.0 起，在 Antigravity App 打开 **Plugins → pro-flash-orchestrator**，在全新 **Pro-Flash Orchestrator** 面板（支持右上角 `中 / EN` 语言切换与深浅主题自适应）中同时支持选择并保存统一的 Worker 档位（`auto` 恢复默认）与任务规模档位（`auto` / `S` / `M` / `L` / `XL`），也可点击 **检查更新 / Check for updates** 升级。主模型按任务决定 `research` 或 `self`，角色环境变量与轮内 `[SCALE=X]` / `PRO_TASK_TIER` 仍可覆盖面板设置。面板未显示时，先启用插件及其 sidecar，再重载 App。
 
 CLI 或旧版 Release 用户无需 Git，仍可运行安装目录中的更新脚本，在线拉取 GitHub Releases 最新精简包升级（保留 `.state/` 目录与用户配置）：
 

@@ -5,9 +5,9 @@
 面向通用软件工程、代码审查、Bug 排查、重构与文档研读。通过确定性的物理 Hook 守门，让旗舰主模型（Pro）聚焦核心架构决策与标杆实现，并将多文件探路、外围扩写与单元测试分流给轻量助手（Flash / Hydrogen）。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-v0.8.1-blue.svg)](https://github.com/demgkp1/pro-flash-orchestrator)
+[![Version](https://img.shields.io/badge/Version-v0.9.0-blue.svg)](https://github.com/demgkp1/pro-flash-orchestrator)
 [![Platform](https://img.shields.io/badge/Platform-Antigravity%20%7C%20Codex%20%7C%20Claude%20Code%20%7C%20Cursor-lightgrey.svg)](#多平台支持与验收状态)
-[![Tests (v0.7.6)](https://img.shields.io/badge/Doctor%20v0.7.6-117%2F117%20Passed-green.svg)](#诊断与测试)
+[![Tests (v0.9.0)](https://img.shields.io/badge/Doctor%20v0.9.0-117%2F117%20Passed-green.svg)](#诊断与测试)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -59,11 +59,12 @@
 
 ---
 
-## v0.9.0 最新特性（开发中）
+## v0.9.0 最新特性
 
-- **多平台适配器架构与能力分级（`L2` / `L1` / `L0`）**：突破仅限 Antigravity 的定位，新增统一宿主适配器契约（`HARNESS_ADAPTERS`）、**Cursor**（`L1` 混合）适配器（`adapters/cursor/`），以及面向 Copilot 等无原生 Hook 宿主的平台无关通用 Skill 包（`skill-pack/`，`L0` 软约束）。
-- **动态任务规模档位（`S` / `M` / `L` / `XL`）**：支持按任务规模动态分配直读/直改/扇出配额（判定顺序：用户输入 `[SCALE=X]` → `PRO_TASK_TIER` 环境变量 → 面板**任务规模档位**设置 → 基于文件数与关键词的启发式判定，可用 `PRO_TIER_AUTO=0` 固定回退为 `M`），启发式档位单轮最多自动升档一次，`flash-main-relaxed` 对直读与直改配额继续 2 倍放宽。
-- **侧边栏任务规模设置**：Antigravity 设置面板新增**任务规模档位**（`auto` / `S` / `M` / `L` / `XL`），与 `worker-settings.json` 同目录持久化于 `task-tier.json`。
+- **统一多平台适配器契约（`HARNESS_ADAPTERS`）与能力分级（`L2` / `L1` / `L0`）**：正式沉淀跨平台载荷归一化与能力声明，覆盖 Antigravity（`L2`）、Codex（`L2`）、Claude Code（`L2`）、Cursor（`L1`），以及面向 Windsurf、Cline、Roo Code、Gemini CLI、Aider、Copilot 等任意支持 `SKILL.md` 宿主的通用 Skill 包（`skill-pack/`，`L0` 软约束）。
+- **Cursor `L1` 适配器（`adapters/cursor/`）**：提供自包含安装/卸载脚本、`doctor.mjs` 诊断与 `report.mjs` 统计，在 `scripts/cursor-hook.mjs` 中实现 Hook 双事件去重与全编辑工具覆盖，并附完整能力边界说明（`docs/cursor-capabilities.md`）。
+- **动态任务规模档位（`S` / `M` / `L` / `XL`）**：支持按任务规模动态分配直读/直改/扇出/批次/Audit 配额（判定顺序：`[SCALE=X]` → `PRO_TASK_TIER` → 面板 `task-tier.json` → 启发式判定，可用 `PRO_TIER_AUTO=0` 固定为 `M`），启发式档位单轮最多自动升档一次（Audit 与系统唤醒不覆盖用户档位），`M` 档与 v0.8.1 完全对齐，`flash-main-relaxed` 对直读与直改配额继续 2 倍放宽。
+- **侧栏设置面板 UI 扁平化重构**：新增顶部「当前生效」状态条、原生 radio 分段滑动控件（统一 Worker 模型与任务规模档位）、悬浮毛玻璃保存栏、长路径中间截断与一键复制、自适应深浅主题以及 `中 / EN` 双语切换。详见中英双语[发布说明](docs/releases/v0.9.0.md)。
 
 ---
 
@@ -139,10 +140,12 @@
 
 ## 快速安装与免 Git 升级
 
-v0.8.1 发布包：
+v0.9.0 发布包：
 
-- [pro-flash-orchestrator-antigravity-v0.8.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.8.1/pro-flash-orchestrator-antigravity-v0.8.1.zip)（根目录为 `pro-flash-orchestrator/`）
-- [pro-flash-orchestrator-codex-v0.8.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.8.1/pro-flash-orchestrator-codex-v0.8.1.zip)（根目录为 `pro-flash-orchestrator-codex/`，独立插件位于 `plugins/pro-flash-orchestrator/`）
+- [pro-flash-orchestrator-antigravity-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-antigravity-v0.9.0.zip)（根目录为 `pro-flash-orchestrator/`）
+- [pro-flash-orchestrator-codex-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-codex-v0.9.0.zip)（根目录为 `pro-flash-orchestrator-codex/`，独立插件位于 `plugins/pro-flash-orchestrator/`）
+- [pro-flash-orchestrator-cursor-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-cursor-v0.9.0.zip)（根目录为 `pro-flash-orchestrator/`，自包含 Cursor `L1` 适配器）
+- [pro-flash-orchestrator-skill-pack-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-skill-pack-v0.9.0.zip)（根目录为 `pro-flash-orchestrator/`，通用 `L0` Skill 包）
 
 ### 方式一：Release 用户免 Git 在线 / 离线升级
 
@@ -151,7 +154,7 @@ v0.8.1 发布包：
 node "<插件安装目录>/scripts/update.mjs"
 
 # 使用本地已下载的 ZIP 包离线升级
-node "<插件安装目录>/scripts/update.mjs" --zip "path/to/pro-flash-orchestrator-antigravity-v0.8.1.zip"
+node "<插件安装目录>/scripts/update.mjs" --zip "path/to/pro-flash-orchestrator-antigravity-v0.9.0.zip"
 
 # 预览变更但不写入磁盘
 node "<插件安装目录>/scripts/update.mjs" --dry-run
@@ -231,10 +234,10 @@ node scripts/install.mjs
 | 平台 | 等级 | 当前状态 | 说明 |
 | :--- | :--- | :--- | :--- |
 | **Google Antigravity** | **L2** | **主力完整支持** | 生产级生命周期 Hook 守门、AGY `v1.5.11+` 档位路由、Audit 动态切片配额与免 Git `update.mjs`。 |
-| **OpenAI Codex CLI** | **L2** | **分阶段原生验收中** | 独立打包（`pro-flash-orchestrator-codex-v0.8.1.zip`）。六个用户级原生 Hook 已由用户审阅为 trusted 并观察到桌面端 `PreToolUse`，但完整原生守门覆盖与端到端原生助手派发闭环仍待验收，**不宣称已在 Codex 完整可用**。详见 [Codex 适配器验收证据](docs/codex-acceptance-v0.5.2.md)。 |
+| **OpenAI Codex CLI** | **L2** | **分阶段原生验收中** | 独立打包（`pro-flash-orchestrator-codex-v0.9.0.zip`）。六个用户级原生 Hook 已由用户审阅为 trusted 并观察到桌面端 `PreToolUse`，但完整原生守门覆盖与端到端原生助手派发闭环仍待验收，**不宣称已在 Codex 完整可用**。详见 [Codex 适配器验收证据](docs/codex-acceptance-v0.5.2.md)。 |
 | **Claude Code** | **L2** | **仅提供配置模板** | 提供 `hooks/claude-settings-hooks.json` 钩子适配模板，尚未进行实机真实验证。 |
-| **Cursor** | **L1** | **已含适配器** | Hook 硬守门覆盖 Shell 命令、工具调用 deny、子代理扇出上限与大文件读取拦截；派单契约、同批文件互斥与 Worker 模型选择为规则约束（Hook 输入无子代理身份）。探查与定级见 [docs/cursor-capabilities.md](docs/cursor-capabilities.md)。 |
-| **其他 Agent（Copilot 等）** | **L0** | **通用 Skill 包** | [`skill-pack/`](skill-pack/) 平台无关 Agent Skills 包——工作流、配额分档与契约均为软约束。 |
+| **Cursor** | **L1** | **已含适配器** | 独立打包（`pro-flash-orchestrator-cursor-v0.9.0.zip`）。Hook 硬守门覆盖 Shell 命令、工具调用 deny、子代理扇出上限与大文件读取拦截；派单契约、同批文件互斥与 Worker 模型选择为规则约束（Hook 输入无子代理身份）。探查与定级见 [docs/cursor-capabilities.md](docs/cursor-capabilities.md)。 |
+| **其他 Agent（Copilot 等）** | **L0** | **通用 Skill 包** | 独立打包（`pro-flash-orchestrator-skill-pack-v0.9.0.zip`，[`skill-pack/`](skill-pack/)）——工作流、配额分档与契约均为软约束。 |
 
 ### Codex 独立 Marketplace 安装
 
@@ -244,7 +247,7 @@ node scripts/install.mjs
 node scripts/install.mjs --platform codex --git
 ```
 
-需要显式本地回退时，解压 `pro-flash-orchestrator-codex-v0.8.1.zip` 并进入 Marketplace 根目录：
+需要显式本地回退时，解压 `pro-flash-orchestrator-codex-v0.9.0.zip` 并进入 Marketplace 根目录：
 
 ```bash
 node install.mjs --local
@@ -339,7 +342,7 @@ pro-flash-orchestrator/
 ├── docs/                          # INSTALL 模板、设计文档、审计记录与验收证据
 ├── hooks/                         # Claude Code、Codex CLI 与 Cursor 钩子适配配置
 ├── hooks.json                     # Antigravity 生命周期钩子路由
-├── plugin.json                    # Antigravity 插件清单 (v0.8.1)
+├── plugin.json                    # Antigravity 插件清单 (v0.9.0)
 ├── rules/AGENTS.md                # 常驻架构师与助手规范（根目录 AGENTS.md 为其镜像）
 ├── runtime-files.json             # 运行时分发白名单
 ├── sidecars/panel/                # Antigravity 双语设置与更新侧边栏面板
