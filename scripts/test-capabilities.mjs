@@ -351,15 +351,36 @@ await test('Flash main can read six files and the seventh is denied',()=>{
   assert.equal(decision(hook('guard-read-file.mjs',read('flash-reads',6,{modelName:'Gemini 3.8 Flash'}))),'deny');
   assert.equal(lib.readSession('flash-reads').maxReadsAllowed,6);
 });
-await test('Flash main can write four files and the fifth is denied',()=>{
+await test('Flash main can write four files and the fifth is denied (legacy and tiered paths)',()=>{
   for(let i=0;i<4;i++)assert.equal(decision(hook('guard-write-file.mjs',write('flash-writes',i,{model:'Flash',modelName:''}))),'allow');
   const out=hook('guard-write-file.mjs',write('flash-writes',4,{model:'Flash',modelName:''}));assert.equal(decision(out),'deny');assert.match(message(out),/超过 4/);
+
+  hook('session-start.mjs',base('flash-writes-tiered',{model:'Flash',modelName:''}));
+  hook('pre-invocation.mjs',base('flash-writes-tiered',{model:'Flash',modelName:'',turn_id:'t1'}));
+  assert.equal(lib.readSession('flash-writes-tiered').taskTier,'M');
+  for(let i=0;i<4;i++)assert.equal(decision(hook('guard-write-file.mjs',write('flash-writes-tiered',i,{model:'Flash',modelName:'',turn_id:'t1'}))),'allow');
+  assert.equal(decision(hook('guard-write-file.mjs',write('flash-writes-tiered',4,{model:'Flash',modelName:'',turn_id:'t1'}))),'deny');
 });
-await test('heavy main retains three reads and two writes without startup dependency',()=>{
+await test('heavy main retains three reads and two writes across legacy and tiered paths',()=>{
   for(let i=0;i<3;i++)assert.equal(decision(hook('guard-read-file.mjs',read('heavy',i))),'allow');
   const denied=hook('guard-read-file.mjs',read('heavy',3));assert.equal(decision(denied),'deny');assert.match(message(denied),/Model=\\"flash\\"/);
   for(let i=0;i<2;i++)assert.equal(decision(hook('guard-write-file.mjs',write('heavy',i))),'allow');
   assert.equal(decision(hook('guard-write-file.mjs',write('heavy',2))),'deny');
+
+  hook('pre-invocation.mjs',base('heavy-tiered',{lastUserInput:'[SCALE=M] work',turn_id:'t1'}));
+  assert.equal(lib.readSession('heavy-tiered').taskTier,'M');
+  for(let i=0;i<3;i++)assert.equal(decision(hook('guard-read-file.mjs',read('heavy-tiered',i,{lastUserInput:'[SCALE=M] work',turn_id:'t1'}))),'allow');
+  assert.equal(decision(hook('guard-read-file.mjs',read('heavy-tiered',3,{lastUserInput:'[SCALE=M] work',turn_id:'t1'}))),'deny');
+  for(let i=0;i<2;i++)assert.equal(decision(hook('guard-write-file.mjs',write('heavy-tiered',i,{lastUserInput:'[SCALE=M] work',turn_id:'t1'}))),'allow');
+  assert.equal(decision(hook('guard-write-file.mjs',write('heavy-tiered',2,{lastUserInput:'[SCALE=M] work',turn_id:'t1'}))),'deny');
+
+  hook('pre-invocation.mjs',base('heavy-heuristic',{turn_id:'t1'}));
+  assert.equal(lib.readSession('heavy-heuristic').taskTier,'M');
+  for(let i=0;i<5;i++)assert.equal(decision(hook('guard-read-file.mjs',read('heavy-heuristic',i,{turn_id:'t1'}))),'allow');
+  assert.equal(lib.readSession('heavy-heuristic').taskTier,'L');
+  assert.equal(decision(hook('guard-read-file.mjs',read('heavy-heuristic',5,{turn_id:'t1'}))),'deny');
+  for(let i=0;i<2;i++)assert.equal(decision(hook('guard-write-file.mjs',write('heavy-heuristic',i,{turn_id:'t1'}))),'allow');
+  assert.equal(decision(hook('guard-write-file.mjs',write('heavy-heuristic',2,{turn_id:'t1'}))),'deny');
 });
 await test('new Flash turn resets read quota to six and preserves the write limit',()=>{
   sessions('turn',{maxReadsAllowed:3,phase:'audit',auditSliceQuota:8,lastUserInput:'old'});

@@ -33,16 +33,25 @@ which translates canonical guard decisions into Cursor's response schemas.
 
 ## Install
 
+From a Cursor release archive (or repository checkout):
+
 ```sh
-node scripts/install.mjs --platform cursor            # user-level install
-node scripts/install.mjs --platform cursor --dry-run  # preview
-node scripts/install.mjs --platform cursor --uninstall
+node adapters/cursor/install.mjs            # user-level install
+node adapters/cursor/install.mjs --dry-run  # preview
+node adapters/cursor/install.mjs --uninstall
 ```
 
+From a repository checkout, `node scripts/install.mjs --platform cursor`
+also delegates to this installer.
+
 This installs the runtime into `~/.cursor/pro-flash-orchestrator`, merges
-hook registrations into `~/.cursor/hooks.json` (foreign hooks preserved),
-and copies the rule + subagent definitions into `~/.cursor/rules/` and
-`~/.cursor/agents/`. State lives in
+quoted hook commands (`node "<plugin_dir>/scripts/cursor-hook.mjs"`) into
+`~/.cursor/hooks.json` (preserving foreign hooks and aborting without
+overwriting if an existing `hooks.json` contains invalid JSON), and copies the
+rule + subagent definitions into `~/.cursor/rules/` and `~/.cursor/agents/`.
+`--uninstall` strips only our entries from `~/.cursor/hooks.json` (if it
+exists), deletes the installed rule and agent files, and removes
+`~/.cursor/pro-flash-orchestrator`. State lives in
 `~/.cursor/plugin-data/pro-flash-orchestrator` (override with `PRO_STATE_DIR`
 or `CURSOR_HOME`).
 

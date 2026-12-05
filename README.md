@@ -59,6 +59,14 @@ Relying solely on a flagship model in long-running sessions causes two bottlenec
 
 ---
 
+## What's New in v0.9.0 (In Development)
+
+- **Multi-Platform Adapter Architecture & Capability Grading (`L2` / `L1` / `L0`)**: Expands beyond Antigravity with a shared harness adapter contract (`HARNESS_ADAPTERS`), a **Cursor** (`L1` hybrid) adapter (`adapters/cursor/`), and a platform-neutral generic Skill pack (`skill-pack/`, `L0` soft constraints) for Copilot and other agents without native lifecycle hooks.
+- **Dynamic Task-Scale Tiers (`S` / `M` / `L` / `XL`)**: Replaces fixed quotas with deterministic scale resolution (`[SCALE=X]` turn marker → `PRO_TASK_TIER` env → panel **Task Scale Tier** setting → heuristic via file count/keywords, or `PRO_TIER_AUTO=0` fallback to `M`), single in-turn auto-escalation for heuristic tiers, and `flash-main-relaxed` 2× direct read/write multipliers.
+- **Side Panel Task Scale Selector**: The Antigravity side panel adds a **Task Scale Tier** (`auto` / `S` / `M` / `L` / `XL`) setting persisted to `task-tier.json` alongside `worker-settings.json`.
+
+---
+
 ## What's New in v0.8.1
 
 - **Unified Display Name (`Pro-Flash Orchestrator`) & Zero-Dependency Bilingual Panel**: Standardizes the plugin and side panel display name to `Pro-Flash Orchestrator` and adds a `中 / EN` language switcher with automatic detection (`?lang=` → `localStorage` → `navigator.language`) and persistent preference storage.
@@ -172,6 +180,20 @@ node scripts/install.mjs
 | **Flash Main Relaxed** | `flash-main-relaxed` (Flash main session) | **6** distinct files | **4** source files | Relaxes count thresholds for lightweight main sessions while keeping slice/flood/contract guards. |
 | **Lite Guard Mode** | `Orchestrator (Neon)` / `Orchestrator (Argon)` or `PRO_NATIVE_ORCHESTRATOR=1` | Count exempt | Count exempt | Exempts main read/write count blocks and count drift nudges; retains oversized file slicing, anti-recursion, anti-polling, dispatch contracts, command guards, and subagent file mutex locks. |
 
+### Task-Scale Tiers (`S` / `M` / `L` / `XL`)
+
+Quotas scale per user turn according to `TIER_TABLE` (`M` matches the standard baseline; `flash-main-relaxed` multiplies `directRead` and `directWrite` by `2`):
+
+| Tier | Direct Read | Direct Write | Benchmark | Concurrent Fan-out | Batches / Turn | Audit Cap |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **S** | **2** | **1** | **1** | `<=2` | **1** | **6** |
+| **M** | **3** | **2** | **2** | `<=5` | **1** | **10** |
+| **L** | **5** | **3** | **2** | `<=5` | **2** | **14** |
+| **XL** | **8** | **4** | **2** | `<=5` | **3** | **20** |
+
+- **Precedence**: `[SCALE=S|M|L|XL]` in the user's turn prompt → `PRO_TASK_TIER` environment variable → panel `task-tier.json` (`auto` by default) → deterministic heuristic (based on mentioned/changed file count and scope keywords; `PRO_TIER_AUTO=0` pins heuristic resolution to `M`).
+- **Auto-Escalation**: Explicit tiers (`[SCALE=X]`, `PRO_TASK_TIER`, or a non-`auto` panel setting) never auto-escalate; heuristic tiers escalate by one step at most once per turn (`S` → `M` → `L` → `XL`) upon hitting a read/write cap.
+
 ### Physical Guard Matrix
 
 | Guard | Hook | Enforcement & Benefit |
@@ -192,9 +214,12 @@ node scripts/install.mjs
 Set mode in `.state/mode.json` (`{ "mode": "enforce" | "shadow" | "off" }`, protected from agent edits) or via environment variables:
 
 - `PRO_MODE`: `enforce` (default), `shadow` (log only), `off` (bypass).
+- `PRO_TASK_TIER`: Explicitly pin task scale (`S`, `M`, `L`, or `XL`), overriding panel and heuristic tiers (overridden by `[SCALE=X]` in the turn prompt).
+- `PRO_TIER_AUTO=0`: Disable heuristic scale inference and pin non-explicit turns to `M`.
 - `PRO_NO_UPDATE_CHECK=1`: Disable background GitHub Release update checks.
 - `PRO_THRASH_LIMIT=3`: Consecutive identical subagent commands before circuit breaker trips (min `2`).
 - `PRO_NATIVE_ORCHESTRATOR=1`: Force `Lite Guard Mode`.
+- `CURSOR_HOME`: Override `~/.cursor` for Cursor adapter installation and default state directory (`PRO_STATE_DIR` takes precedence).
 - `PRO_STATE_DIR` / `PRO_LOG_PASS=1`: Override state directory or log passing hook decisions.
 
 ---
@@ -231,20 +256,6 @@ node doctor.mjs
 
 From the source repository root, the equivalent local command is `node scripts/install.mjs --platform codex --local`. Git preflight failures preserve the old deployment; there is no silent local fallback. Native UI upgrades remain unvalidated.
 
-### Cursor Setup (L1)
-
-```bash
-node scripts/install.mjs --platform cursor           # user-level install into ~/.cursor
-node adapters/cursor/doctor.mjs                      # self-check
-node scripts/install.mjs --platform cursor --uninstall
-```
-
-Installs the runtime into `~/.cursor/pro-flash-orchestrator`, merges hook
-registrations into `~/.cursor/hooks.json` (foreign hooks preserved), and
-copies the rule + subagent definitions into `~/.cursor/rules/` and
-`~/.cursor/agents/`. See [adapters/cursor/README.md](adapters/cursor/README.md)
-for exactly what is hard-guarded vs rules-only.
-
 Review and trust the six Pro-Flash entries in desktop **Settings > Hooks** or CLI `/hooks`, configure the worker/provider in `CODEX_HOME/plugin-data/pro-flash-orchestrator/config.json`, then verify:
 
 ```bash
@@ -253,6 +264,22 @@ node doctor.mjs
 ```
 
 To unregister: `node install.mjs --uninstall` (preserves `CODEX_HOME/plugin-data/pro-flash-orchestrator`).
+
+### Cursor Setup (L1)
+
+```bash
+node scripts/install.mjs --platform cursor            # user-level install into ~/.cursor (or $CURSOR_HOME)
+node scripts/install.mjs --platform cursor --dry-run  # preview
+node adapters/cursor/doctor.mjs                       # self-check (JSON)
+node adapters/cursor/report.mjs                       # decision / tier statistics
+node scripts/install.mjs --platform cursor --uninstall
+```
+
+- Supports `--target <dir>` (default `<CURSOR_HOME>/pro-flash-orchestrator`), `--dry-run`, and `--uninstall` (the standalone entry `node adapters/cursor/install.mjs` accepts the same flags).
+- Installs the runtime into `~/.cursor/pro-flash-orchestrator`, merges hook registrations with quoted `<plugin_dir>` command paths into `~/.cursor/hooks.json` (foreign hooks preserved), and copies the rule and subagent definitions (`flash-research.md`, `flash-worker.md`) into `~/.cursor/rules/` and `~/.cursor/agents/`.
+- State lives in `~/.cursor/plugin-data/pro-flash-orchestrator` (override with `PRO_STATE_DIR`, `PLUGIN_DATA`, or `CURSOR_HOME`).
+- `--uninstall` strips Pro-Flash entries from `hooks.json` (preserving foreign hooks), deletes the installed rule/agent files, and removes the install directory while preserving `plugin-data/pro-flash-orchestrator`.
+- See [adapters/cursor/README.md](adapters/cursor/README.md) for exactly what is hard-guarded vs rules-only.
 
 ---
 
@@ -277,7 +304,14 @@ node scripts/test-capabilities.mjs  # AGY capability probe & v1.5.11+ tier mappi
 node scripts/test-install.mjs       # Runtime allowlist boundary & .state/ preservation tests
 node scripts/test-codex.mjs         # Offline Codex protocol & package allowlist tests
 node scripts/test-update.mjs        # Background update checker & in-place updater tests
+node scripts/test-check-update-worker.mjs  # Offline update worker diagnostics tests
 node scripts/test-contract-dual-track.mjs  # Dual-track acceptance contracts & [MULTI-RESEARCH] tests
+node scripts/test-codex-marketplace.mjs    # Codex marketplace install, migration & rollback tests
+node scripts/test-adapter-consistency.mjs  # Cross-platform adapter normalization & capability tests
+node scripts/test-cursor.mjs               # Cursor L1 install, doctor & hook guard smoke tests
+node scripts/test-tiers.mjs                # S/M/L/XL task-scale resolution & escalation tests
+node scripts/test-skill-pack.mjs           # Generic Skill pack parity & L0 honesty tests
+node --test scripts/test-panel-settings.mjs scripts/test-panel-api.mjs  # Side panel settings & API tests
 ```
 
 ### Packaging Runtime Archives
@@ -285,6 +319,7 @@ node scripts/test-contract-dual-track.mjs  # Dual-track acceptance contracts & [
 ```bash
 node scripts/package.mjs --runtime --platform antigravity --worktree
 node scripts/package.mjs --runtime --platform codex --worktree
+node scripts/package.mjs --runtime --platform cursor --worktree
 ```
 
 ---
@@ -300,17 +335,21 @@ node scripts/package.mjs --runtime --platform codex --worktree
 
 ```text
 pro-flash-orchestrator/
-├── adapters/codex/                # Standalone Codex marketplace entry points, hooks & skills
+├── adapters/
+│   ├── codex/                     # Standalone Codex marketplace entry points, hooks & skills
+│   └── cursor/                    # Cursor L1 adapter, installer, rules, subagents, doctor & report
 ├── assets/logo.svg                # Plugin icon
-├── docs/                          # INSTALL template, audits & Codex acceptance evidence
-├── hooks/                         # Claude Code & Codex CLI hook configurations
+├── docs/                          # INSTALL template, design specs, audits & acceptance evidence
+├── hooks/                         # Claude Code, Codex CLI & Cursor hook configurations
 ├── hooks.json                     # Antigravity lifecycle hook routing
 ├── plugin.json                    # Antigravity plugin manifest (v0.8.1)
 ├── rules/AGENTS.md                # Persistent architect & worker rules (mirrored at root AGENTS.md)
 ├── runtime-files.json             # Runtime distribution allowlist
+├── sidecars/panel/                # Antigravity bilingual settings & update side panel
+├── skill-pack/                    # Platform-neutral L0 Agent Skills package
 ├── skills/flash-dev/SKILL.md      # /flash-dev workflow skill (mirrored at root SKILL.md)
 └── scripts/
-    ├── lib.mjs                    # Shared utilities, state locks, capability & mode resolution
+    ├── lib.mjs                    # Shared utilities, state locks, adapters, tiers & mode resolution
     ├── session-start.mjs          # Startup role injection, UI card & update check trigger
     ├── pre-invocation.mjs         # Turn-boundary wakeup & deduplicated drift detector
     ├── guard-subagent.mjs         # Recursion, polling, tier routing & contract injection
@@ -319,11 +358,12 @@ pro-flash-orchestrator/
     ├── guard-command.mjs          # Shell unwrapping, dump guard & thrashing circuit breaker
     ├── check-update-worker.mjs    # Non-blocking background GitHub Release checker
     ├── update.mjs                 # Git-free in-place updater preserving .state/
-    ├── install.mjs                # Antigravity & Codex installer
+    ├── install.mjs                # Antigravity, Codex & Cursor installer
     ├── package.mjs                # Multi-platform release packager
     ├── doctor.mjs                 # Diagnostics & live capability snapshot
     ├── report.mjs                 # Decision telemetry & context savings estimator
     ├── codex-*.mjs                # Native Codex hook, runtime, setup & maintenance bridge
+    ├── cursor-hook.mjs            # Native Cursor hook entry point (L1)
     └── test-*.mjs                 # Offline verification & regression suites
 ```
 

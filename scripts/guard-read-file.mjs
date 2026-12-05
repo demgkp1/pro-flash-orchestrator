@@ -18,11 +18,14 @@
 import path from 'node:path';
 import {
   ALLOW,
+  adapterFor,
   basenameOf,
   currentMode,
+  detectHarness,
   escalateTier,
   fileInfo,
   getArgs,
+  getHarness,
   isExemptPath,
   isHighRiskPath,
   isNativeOrchestrator,
@@ -208,7 +211,6 @@ function decide() {
 
   /* multi-file continuous read quota check (single session transaction) - */
   const trackedExtension = CODE_EXT.has(ext) || DOC_EXT.has(ext) || DATA_EXT.has(ext);
-  const exactAuditSlice = start !== null && end !== null && end >= start && end - start + 1 <= 80;
   // High-risk files upgrade Audit from sampled slices to full changed-line
   // review (design §5 risk axis): slices up to MAX_SPAN may draw on the
   // audit quota instead of the <=80-line sampling window.
@@ -331,7 +333,8 @@ function decide() {
 try {
   output(decide());
 } catch (error) {
-  output(process.env.PRO_HARNESS === 'codex' && currentMode() === 'enforce'
-    ? { decision: 'deny', reason: 'Codex guard failed safely: ' + String(error.message || error).slice(0,160) }
+  const errAdapter = adapterFor(getHarness() !== 'antigravity' ? getHarness() : detectHarness());
+  output(errAdapter.failClosedOnError && currentMode() === 'enforce'
+    ? { decision: 'deny', reason: `${errAdapter.id} guard failed safely: ` + String(error.message || error).slice(0, 160) }
     : ALLOW);
 }

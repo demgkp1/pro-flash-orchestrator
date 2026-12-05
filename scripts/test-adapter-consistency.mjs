@@ -38,12 +38,39 @@ test('detectHarness identifies each platform from its payload signals', () => {
   assert.equal(detectHarness({ hook_event_name: 'afterFileEdit', conversation_id: 'c', workspace_roots: ['/w'], file_path: FILE }), 'cursor');
 });
 
-test('PRO_HARNESS override wins and is limited to registered adapters', () => {
+test('PRO_HARNESS override wins even for null payload and is limited to registered adapters', () => {
   process.env.PRO_HARNESS = 'cursor';
   assert.equal(detectHarness({ conversationId: 'c1' }), 'cursor');
+  assert.equal(detectHarness(null), 'cursor');
   process.env.PRO_HARNESS = 'not-a-platform';
   assert.equal(detectHarness({ conversationId: 'c1' }), 'antigravity');
   delete process.env.PRO_HARNESS;
+});
+
+test('every HARNESS_ADAPTERS entry defines the complete capability contract', () => {
+  const boolFields = [
+    'failClosedOnError',
+    'supportsSubagentIdentity',
+    'supportsSpawnPool',
+    'usesBrainArtifacts',
+    'proRequiresUserMarker',
+    'enforcesSubagentModelEnum',
+  ];
+  for (const [key, adapter] of Object.entries(lib.HARNESS_ADAPTERS)) {
+    assert.equal(adapter.id, key);
+    assert.ok(['L0', 'L1', 'L2'].includes(adapter.capabilityLevel), `${key}.capabilityLevel`);
+    assert.ok(typeof adapter.workerFallback === 'string' && adapter.workerFallback.length > 0, `${key}.workerFallback`);
+    for (const field of boolFields) {
+      assert.equal(typeof adapter[field], 'boolean', `${key}.${field} must be boolean`);
+    }
+    assert.ok(adapter.toolClasses && typeof adapter.toolClasses === 'object', `${key}.toolClasses`);
+    for (const cls of ['read', 'write', 'shell', 'spawn']) {
+      assert.ok(Array.isArray(adapter.toolClasses[cls]), `${key}.toolClasses.${cls} must be array`);
+    }
+  }
+  assert.equal(adapterFor('codex').failClosedOnError, true);
+  assert.equal(adapterFor('antigravity').supportsSpawnPool, true);
+  assert.equal(adapterFor('cursor').supportsSubagentIdentity, false);
 });
 
 test('capability levels match the design grading table', () => {
@@ -114,6 +141,22 @@ test('write calls normalize consistently across harnesses', () => {
   assert.equal(cursor.toolCall.name, 'write_file');
   assert.equal(cursor.toolCall.args.Path, FILE);
   assert.equal(cursor.toolCall.observeOnly, true);
+
+  for (const [toolName, toolInput] of [
+    ['StrReplace', { path: FILE }],
+    ['SearchReplace', { file_path: FILE }],
+    ['Delete', { path: FILE }],
+    ['EditNotebook', { target_notebook: FILE }],
+  ]) {
+    const pre = norm({ hook_event_name: 'preToolUse', conversation_id: 'c4', tool_name: toolName, tool_input: toolInput }, 'cursor');
+    assert.equal(pre.toolCall.name, 'write_file', toolName);
+    assert.equal(pre.toolCall.args.Path, FILE, toolName);
+  }
+
+  for (const unknownTool of ['read_lints', 'write_todos', 'list_agents']) {
+    const unknown = norm({ hook_event_name: 'preToolUse', conversation_id: 'c5', tool_name: unknownTool, tool_input: { file_path: FILE } }, 'cursor');
+    assert.equal(unknown.toolCall.name, unknownTool);
+  }
 });
 
 /* ------------------------------------------------------ shell calls */

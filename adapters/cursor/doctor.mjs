@@ -25,13 +25,51 @@ check('adapter capability level is L1', lib.adapterCapability('cursor').level ==
 check('cursor hook entry exists', fs.existsSync(path.join(ROOT, 'scripts', 'cursor-hook.mjs')));
 check('hooks template exists', fs.existsSync(path.join(ROOT, 'hooks', 'cursor-hooks.json')));
 
+function extractHookScriptPaths(parsed) {
+  const paths = [];
+  const hooks = parsed && typeof parsed === 'object' && parsed.hooks && typeof parsed.hooks === 'object'
+    ? parsed.hooks
+    : {};
+  for (const entries of Object.values(hooks)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (!entry || typeof entry.command !== 'string') continue;
+      const cmd = entry.command;
+      if (!cmd.replace(/\\/g, '/').toLowerCase().includes('cursor-hook.mjs')) continue;
+      const quoted = cmd.match(/"([^"]*cursor-hook\.mjs)"|'([^']*cursor-hook\.mjs)'/i);
+      if (quoted) {
+        paths.push(quoted[1] || quoted[2]);
+        continue;
+      }
+      const afterNode = cmd.trim().replace(/^(?:"[^"]+"|'[^']+'|\S+)\s+/, '').trim();
+      if (afterNode.toLowerCase().endsWith('cursor-hook.mjs')) {
+        paths.push(afterNode);
+        continue;
+      }
+      const unquoted = cmd.match(/(?:^|\s)([^\s"']*cursor-hook\.mjs)(?=\s|$)/i);
+      if (unquoted) {
+        paths.push(unquoted[1]);
+      }
+    }
+  }
+  return [...new Set(paths)];
+}
+
 const hooksFile = path.join(home, 'hooks.json');
-let hooksRegistered = false;
+let registeredPaths = [];
 try {
   const parsed = JSON.parse(fs.readFileSync(hooksFile, 'utf8'));
-  hooksRegistered = JSON.stringify(parsed).includes('cursor-hook.mjs');
+  registeredPaths = extractHookScriptPaths(parsed);
 } catch { /* not installed yet */ }
+const hooksRegistered = registeredPaths.length > 0;
+const missingTargets = registeredPaths.filter((entryPath) => !fs.existsSync(entryPath));
+const registeredTargetsExist = hooksRegistered && missingTargets.length === 0;
 check('user hooks.json registers cursor-hook', hooksRegistered, hooksFile);
+check(
+  'registered cursor-hook target exists',
+  registeredTargetsExist,
+  hooksRegistered ? (missingTargets[0] || registeredPaths[0]) : hooksFile
+);
 check('rules installed', fs.existsSync(path.join(home, 'rules', 'pro-flash-orchestrator.mdc')));
 check('subagent definitions installed',
   fs.existsSync(path.join(home, 'agents', 'flash-research.md')) &&

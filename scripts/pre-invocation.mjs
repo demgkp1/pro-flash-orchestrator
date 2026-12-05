@@ -40,6 +40,14 @@ const TAIL_BYTES = 64 * 1024;
 const WRITE_TOOL_CALL_RE = /"name"\s*:\s*"(?:write_file|write_to_file|edit_file|multi_replace_file_content|replace_file_content)"/g;
 const DISPATCH_TOOL_CALL_RE = /"name"\s*:\s*"(?:invoke_subagent|send_message)"/;
 
+function isSystemWakeup(input) {
+  const text = String(input || '');
+  if (!text.includes('<SYSTEM_MESSAGE>')) return false;
+  return text.includes('[Message]') ||
+    text.includes('sender=') ||
+    /\bTask\s+id\b[\s\S]*\bfinished\b/i.test(text);
+}
+
 const payload = readPayload();
 setContext(payload);
 const mode = currentMode();
@@ -157,24 +165,36 @@ if (mode === 'off' || isSubAgent(payload)) {
   const updated = updateSession(conversationId, (state) => {
     /* ------------------------------------ 1. new user turn boundary wakeup */
     const turnId = String(payload.turn_id || payload.turnId || '');
+    const systemWakeup = payload.hook_event_name !== 'UserPromptSubmit' && isSystemWakeup(userInput);
     const isNewUserTurn = payload.hook_event_name === 'UserPromptSubmit' ||
       Boolean(turnId && turnId !== state.lastUserTurnId) ||
       Boolean(userInput && userInput !== state.lastUserInput) ||
       Boolean(invocationNum > 0 && invocationNum < Number(state.lastInvocationNum || 0));
     if (isNewUserTurn) {
-      const isAuditWakeup = state.phase === 'audit' && state.auditPendingWakeup === true;
+      const staleAuditWakeup = Boolean(state.systemWakeupAuditBatchId) &&
+        state.systemWakeupAuditBatchId === (state.auditBatchId || '__active__');
+      const isAuditWakeup = !staleAuditWakeup &&
+        state.phase === 'audit' &&
+        state.auditPendingWakeup === true;
       state.lastUserInput = userInput;
       state.lastUserTurnId = turnId;
       state.userTurnSequence = Number(state.userTurnSequence || 0) + 1;
       state.currentBatchSpawns = 0;
       state.currentBatchResearchSpawns = 0;
-      state.auditPendingWakeup = false;
+      if (systemWakeup) {
+        if (state.phase === 'audit' && state.auditPendingWakeup === true) {
+          state.systemWakeupAuditBatchId = state.auditBatchId || '__active__';
+        }
+      } else {
+        state.auditPendingWakeup = false;
+        delete state.systemWakeupAuditBatchId;
+      }
       // Tier resolution happens once per turn, here (design §5 / v1 §4.4):
       // explicit marker/env/panel first, then the deterministic heuristic
       // over mentioned files, keywords and `git status --porcelain` count.
-      // An audit wakeup is the SAME user turn continuing, so tier and batch
-      // counters survive it untouched.
-      if (!isAuditWakeup) {
+      // An audit or system wakeup is the SAME user turn continuing, so tier and
+      // batch counters survive it untouched.
+      if (!isAuditWakeup && !systemWakeup) {
         const workspace = Array.isArray(payload.workspacePaths) ? payload.workspacePaths[0] || '' : '';
         const changedFiles = countChangedFiles(workspace);
         resolvedTier = resolveTaskTier({ input: userInput, changedFiles });
@@ -187,6 +207,8 @@ if (mode === 'off' || isSubAgent(payload)) {
         state.maxReadsAllowed = tierLimits(resolvedTier.tier, strategy).directRead;
         state.phase = 'explore';
         state.auditSliceQuota = 0;
+        state.auditPendingWakeup = false;
+        delete state.systemWakeupAuditBatchId;
       }
       state.readsSinceDispatch = [];
       state.writesSinceDispatch = [];

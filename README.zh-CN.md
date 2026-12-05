@@ -59,6 +59,14 @@
 
 ---
 
+## v0.9.0 最新特性（开发中）
+
+- **多平台适配器架构与能力分级（`L2` / `L1` / `L0`）**：突破仅限 Antigravity 的定位，新增统一宿主适配器契约（`HARNESS_ADAPTERS`）、**Cursor**（`L1` 混合）适配器（`adapters/cursor/`），以及面向 Copilot 等无原生 Hook 宿主的平台无关通用 Skill 包（`skill-pack/`，`L0` 软约束）。
+- **动态任务规模档位（`S` / `M` / `L` / `XL`）**：支持按任务规模动态分配直读/直改/扇出配额（判定顺序：用户输入 `[SCALE=X]` → `PRO_TASK_TIER` 环境变量 → 面板**任务规模档位**设置 → 基于文件数与关键词的启发式判定，可用 `PRO_TIER_AUTO=0` 固定回退为 `M`），启发式档位单轮最多自动升档一次，`flash-main-relaxed` 对直读与直改配额继续 2 倍放宽。
+- **侧边栏任务规模设置**：Antigravity 设置面板新增**任务规模档位**（`auto` / `S` / `M` / `L` / `XL`），与 `worker-settings.json` 同目录持久化于 `task-tier.json`。
+
+---
+
 ## v0.8.1 最新特性
 
 - **统一显示名称为 `Pro-Flash Orchestrator` 与零依赖中英双语面板**：将插件与可视化设置面板名称统一为 `Pro-Flash Orchestrator`，新增右上角 `中 / EN` 切换、自动语言检测（`?lang=` → `localStorage` → `navigator.language`）及本地持久化。
@@ -172,6 +180,20 @@ node scripts/install.mjs
 | **Flash 主会话宽松策略** | `flash-main-relaxed`（Flash 主会话） | **6** 个不同文件 | **4** 个源码文件 | 放宽轻量主会话的读写计数阈值，同时保留切片、防泄洪与契约守门。 |
 | **原生编排轻量模式 (`Lite Guard Mode`)** | `Orchestrator (Neon)` / `Orchestrator (Argon)` 或 `PRO_NATIVE_ORCHESTRATOR=1` | 计数豁免 | 计数豁免 | 豁免主控读写文件数量拦截与数量漂移催派；保留超大文件切片、防嵌套、禁轮询、派单契约、命令守门与子代理文件互斥锁。 |
 
+### 任务规模档位（`S` / `M` / `L` / `XL`）
+
+每轮按 `TIER_TABLE` 分配配额（`M` 与标准基线一致；`flash-main-relaxed` 会将直读与直改配额乘以 `2`）：
+
+| 档位 | 直读上限 | 直改上限 | 标杆上限 | 同轮并发扇出 | 每轮批次数 | Audit 额度上限 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **S** | **2** | **1** | **1** | `<=2` | **1** | **6** |
+| **M** | **3** | **2** | **2** | `<=5` | **1** | **10** |
+| **L** | **5** | **3** | **2** | `<=5` | **2** | **14** |
+| **XL** | **8** | **4** | **2** | `<=5` | **3** | **20** |
+
+- **判定优先级**：用户输入 `[SCALE=S|M|L|XL]` → `PRO_TASK_TIER` 环境变量 → 面板 `task-tier.json`（默认 `auto`）→ 确定性启发式判定（依据提及/改动文件数与规模关键词；设置 `PRO_TIER_AUTO=0` 时启发式固定为 `M`）。
+- **轮内升档规则**：显式指定档位（`[SCALE=X]`、`PRO_TASK_TIER` 或面板非 `auto` 设置）不会自动升档；启发式档位在触发读写上限时，每轮最多自动升一档（`S` → `M` → `L` → `XL`）。
+
 ### 物理守门矩阵
 
 | 守门机制 | 挂载钩子 | 判定逻辑与实际收益 |
@@ -192,9 +214,12 @@ node scripts/install.mjs
 可在 `.state/mode.json` 中配置 `{ "mode": "enforce" | "shadow" | "off" }`（受物理守门保护，严禁代理修改），或设置环境变量：
 
 - `PRO_MODE`：`enforce`（默认）、`shadow`（仅记录决策不拦截）、`off`（完全旁路）。
+- `PRO_TASK_TIER`：显式指定任务规模档位（`S`、`M`、`L` 或 `XL`），优先于面板与启发式判定（可被轮次内的 `[SCALE=X]` 覆盖）。
+- `PRO_TIER_AUTO=0`：关闭启发式规模推断，未显式指定时固定按 `M` 档执行。
 - `PRO_NO_UPDATE_CHECK=1`：禁用后台 GitHub Release 更新检测。
 - `PRO_THRASH_LIMIT=3`：子代理连续相同命令触发熔断的阈值（最低 `2`）。
 - `PRO_NATIVE_ORCHESTRATOR=1`：强制启用 `Lite Guard Mode`。
+- `CURSOR_HOME`：覆盖 Cursor 适配器安装目录与默认状态目录位置（默认 `~/.cursor`；若设置了 `PRO_STATE_DIR` 则以 `PRO_STATE_DIR` 为准）。
 - `PRO_STATE_DIR` / `PRO_LOG_PASS=1`：自定义状态目录或记录放行决策。
 
 ---
@@ -228,16 +253,6 @@ node doctor.mjs
 
 源码仓库根目录的等价本地命令为 `node scripts/install.mjs --platform codex --local`。Git 预检失败会保留旧部署，不会静默回退到本地安装。真实 UI 升级尚未验收。
 
-### Cursor 安装（L1）
-
-```bash
-node scripts/install.mjs --platform cursor           # 用户级安装到 ~/.cursor
-node adapters/cursor/doctor.mjs                      # 自检
-node scripts/install.mjs --platform cursor --uninstall
-```
-
-将运行时安装到 `~/.cursor/pro-flash-orchestrator`，把 Hook 注册合并进 `~/.cursor/hooks.json`（保留既有第三方 Hook），并把规则与子代理定义复制到 `~/.cursor/rules/` 与 `~/.cursor/agents/`。硬守门与规则约束的确切边界见 [adapters/cursor/README.md](adapters/cursor/README.md)。
-
 在桌面端 **Settings > Hooks** 或 CLI `/hooks` 中审阅并信任六个 Pro-Flash Hook，在 `CODEX_HOME/plugin-data/pro-flash-orchestrator/config.json` 中配置对应提供商的 Worker 模型后运行验证：
 
 ```bash
@@ -246,6 +261,22 @@ node doctor.mjs
 ```
 
 注销卸载：`node install.mjs --uninstall`（保留 `CODEX_HOME/plugin-data/pro-flash-orchestrator` 配置目录）。
+
+### Cursor 安装（L1）
+
+```bash
+node scripts/install.mjs --platform cursor            # 用户级安装到 ~/.cursor（或 $CURSOR_HOME）
+node scripts/install.mjs --platform cursor --dry-run  # 预览变更
+node adapters/cursor/doctor.mjs                       # 自检（输出 JSON）
+node adapters/cursor/report.mjs                       # 查看决策与档位统计
+node scripts/install.mjs --platform cursor --uninstall
+```
+
+- 支持 `--target <目录>`（默认 `<CURSOR_HOME>/pro-flash-orchestrator`）、`--dry-run` 与 `--uninstall`（独立入口 `node adapters/cursor/install.mjs` 参数一致）。
+- 将运行时安装到 `~/.cursor/pro-flash-orchestrator`，把带引号 `<plugin_dir>` 命令路径的 Hook 注册合并进 `~/.cursor/hooks.json`（保留既有第三方 Hook），并将规则与子代理定义（`flash-research.md`、`flash-worker.md`）复制到 `~/.cursor/rules/` 与 `~/.cursor/agents/`。
+- 状态目录位于 `~/.cursor/plugin-data/pro-flash-orchestrator`（可通过 `PRO_STATE_DIR`、`PLUGIN_DATA` 或 `CURSOR_HOME` 覆盖）。
+- `--uninstall` 会从 `hooks.json` 移除 Pro-Flash 条目（保留第三方 Hook）、删除已安装的规则与子代理文件，并删除安装目录（保留 `plugin-data/pro-flash-orchestrator`）。
+- 硬守门与规则约束的确切边界见 [adapters/cursor/README.md](adapters/cursor/README.md)。
 
 ---
 
@@ -270,7 +301,14 @@ node scripts/test-capabilities.mjs  # AGY 能力探测与 v1.5.11+ 官方档位�
 node scripts/test-install.mjs       # 运行时白名单边界与 .state/ 保留测试
 node scripts/test-codex.mjs         # 离线 Codex 协议与精确打包白名单测试
 node scripts/test-update.mjs        # 后台版本检测与免 Git 原地升级测试
+node scripts/test-check-update-worker.mjs  # 离线更新检测 Worker 诊断测试
 node scripts/test-contract-dual-track.mjs  # 双轨验收契约与 [MULTI-RESEARCH] 并发精要矩阵测试
+node scripts/test-codex-marketplace.mjs    # Codex Marketplace 安装、迁移与回滚测试
+node scripts/test-adapter-consistency.mjs  # 跨平台适配器归一化与能力契约测试
+node scripts/test-cursor.mjs               # Cursor L1 安装、自检与 Hook 守门冒烟测试
+node scripts/test-tiers.mjs                # S/M/L/XL 任务规模档位判定与升档测试
+node scripts/test-skill-pack.mjs           # 通用 Skill 包模板一致性与 L0 诚实声明测试
+node --test scripts/test-panel-settings.mjs scripts/test-panel-api.mjs  # 侧边栏设置与 API 测试
 ```
 
 ### 构建运行包
@@ -278,6 +316,7 @@ node scripts/test-contract-dual-track.mjs  # 双轨验收契约与 [MULTI-RESEAR
 ```bash
 node scripts/package.mjs --runtime --platform antigravity --worktree
 node scripts/package.mjs --runtime --platform codex --worktree
+node scripts/package.mjs --runtime --platform cursor --worktree
 ```
 
 ---
@@ -293,17 +332,21 @@ node scripts/package.mjs --runtime --platform codex --worktree
 
 ```text
 pro-flash-orchestrator/
-├── adapters/codex/                # Codex 独立 Marketplace 入口、Hook 与技能
+├── adapters/
+│   ├── codex/                     # Codex 独立 Marketplace 入口、Hook 与技能
+│   └── cursor/                    # Cursor L1 适配器、安装器、规则、子代理、自检与复盘
 ├── assets/logo.svg                # 插件图标
-├── docs/                          # INSTALL 模板、审计记录与 Codex 验收证据
-├── hooks/                         # Claude Code 与 Codex CLI 钩子适配配置
+├── docs/                          # INSTALL 模板、设计文档、审计记录与验收证据
+├── hooks/                         # Claude Code、Codex CLI 与 Cursor 钩子适配配置
 ├── hooks.json                     # Antigravity 生命周期钩子路由
 ├── plugin.json                    # Antigravity 插件清单 (v0.8.1)
 ├── rules/AGENTS.md                # 常驻架构师与助手规范（根目录 AGENTS.md 为其镜像）
 ├── runtime-files.json             # 运行时分发白名单
+├── sidecars/panel/                # Antigravity 双语设置与更新侧边栏面板
+├── skill-pack/                    # 平台无关的 L0 通用 Agent Skills 包
 ├── skills/flash-dev/SKILL.md      # /flash-dev 工作流技能（根目录 SKILL.md 为其镜像）
 └── scripts/
-    ├── lib.mjs                    # 核心共享库、状态锁、能力与模式解析
+    ├── lib.mjs                    # 核心共享库、状态锁、适配器、档位与模式解析
     ├── session-start.mjs          # 启动角色注入、状态卡与后台更新触发
     ├── pre-invocation.mjs         # 轮次边界唤醒与去重漂移检测
     ├── guard-subagent.mjs         # 防递归、禁轮询、档位路由与契约注入
@@ -312,11 +355,12 @@ pro-flash-orchestrator/
     ├── guard-command.mjs          # 命令解包、防倾倒与死循环熔断器
     ├── check-update-worker.mjs    # 零阻塞后台 GitHub Release 检测器
     ├── update.mjs                 # 严格保留 .state/ 的免 Git 原地升级工具
-    ├── install.mjs                # Antigravity 与 Codex 安装脚本
+    ├── install.mjs                # Antigravity、Codex 与 Cursor 安装脚本
     ├── package.mjs                # 多平台发布打包脚本
     ├── doctor.mjs                 # 诊断断言与实时能力快照
     ├── report.mjs                 # 决策遥测与省流估算复盘
     ├── codex-*.mjs                # Codex 原生 Hook、运行时、安装与维护桥接
+    ├── cursor-hook.mjs            # Cursor 原生 Hook 统一入口（L1）
     └── test-*.mjs                 # 离线验证与回归测试套件
 ```
 

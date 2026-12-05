@@ -1,2 +1,4 @@
-# Ensure shell scripts always use LF line endings across all platforms
+# Ensure shell scripts and Markdown/MDC docs always use LF line endings across all platforms
 *.sh text eol=lf
+*.md text eol=lf
+*.mdc text eol=lf

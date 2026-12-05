@@ -12,9 +12,9 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const lib = await import('./lib.mjs');
-const canonical = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf8');
-const pack = fs.readFileSync(path.join(ROOT, 'skill-pack', 'SKILL.md'), 'utf8');
-const packReadme = fs.readFileSync(path.join(ROOT, 'skill-pack', 'README.md'), 'utf8');
+const canonical = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
+const pack = fs.readFileSync(path.join(ROOT, 'skill-pack', 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
+const packReadme = fs.readFileSync(path.join(ROOT, 'skill-pack', 'README.md'), 'utf8').replace(/\r\n/g, '\n');
 
 let passed = 0;
 const failures = [];

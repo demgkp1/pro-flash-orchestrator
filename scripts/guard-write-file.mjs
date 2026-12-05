@@ -12,10 +12,14 @@
 import path from 'node:path';
 import {
   ALLOW,
+  TIER_ORDER,
+  adapterFor,
   basenameOf,
   currentMode,
+  detectHarness,
   escalateTier,
   getArgs,
+  getHarness,
   isExemptPath,
   isNativeOrchestrator,
   isSubAgent,
@@ -55,7 +59,7 @@ function decide() {
   if (!WRITE_TOOLS.has(tool)) return ALLOW;
 
   const args = getArgs(payload);
-  const rawPaths = payload._rawToolName === 'apply_patch' && Array.isArray(payload._patchPaths)
+  const rawPaths = Array.isArray(payload._patchPaths)
     ? payload._patchPaths : [pickPath(args)];
   const files = [...new Set(rawPaths.map((raw) => resolvePath(raw, payload)).filter(Boolean))];
   if (files.length === 0) return ALLOW;
@@ -115,7 +119,7 @@ function decide() {
     // isSubAgent may have just persisted the parent inferred from the transcript.
     const parentId = String(payload.parentConversationId || payload.callerContext?.parentConversationId ||
       readSession(convId).parentConversationId || '');
-    if ((!parentId || parentId === convId) && payload._harness !== 'claude' && payload._harness !== 'codex' && payload._harness !== 'cursor') {
+    if ((!parentId || parentId === convId) && adapterFor(payload._harness || getHarness()).supportsSpawnPool) {
       return finish({ deny: true, rule: 'parent-unresolved', reason: '【父会话关联缺失】无法安全认领源码文件。请由主控重新派单并携带父会话标识，将所需变更写入四列表格交主控合并。' });
     }
     if (parentId && parentId !== convId) {
@@ -188,24 +192,35 @@ function decide() {
 
     // Tier path (design §5): two counters. Benchmark writes (before the
     // first dispatch of the current batch) are capped by the tier's
-    // benchmark column, which never widens with tier; all direct writes in
-    // the segment are capped by directWrite, with one in-turn escalation.
+    // benchmark column (scaled under relaxed strategy via tierLimits); all
+    // direct writes in the segment are capped by directWrite, with one
+    // in-turn escalation before enforcing either limit.
     tierAfter = state.taskTier;
+    let benchLimit = limits.benchmark;
+    let segLimit = limits.directWrite;
     const benchList = Array.isArray(state.benchmarkWrites) ? state.benchmarkWrites : [];
     const benchmarkPhase = !(Number(state.currentBatchSpawns) > 0) && state.phase !== 'audit';
     const nextBench = benchmarkPhase ? [...new Set([...benchList, ...normFiles])] : benchList;
-    if (nextBench.length > limits.benchmark) {
+    if (nextBench.length > benchLimit || nextList.length > segLimit) {
+      const nextIdx = TIER_ORDER.indexOf(state.taskTier || 'M') + 1;
+      const nextLimits = nextIdx > 0 && nextIdx < TIER_ORDER.length
+        ? tierLimits(TIER_ORDER[nextIdx], strategy) : null;
+      const canResolve = nextLimits &&
+        nextBench.length <= nextLimits.benchmark &&
+        nextList.length <= nextLimits.directWrite;
+      if (canResolve && escalateTier(state)) {
+        escalated = true;
+        tierAfter = state.taskTier;
+        benchLimit = nextLimits.benchmark;
+        segLimit = nextLimits.directWrite;
+      }
+    }
+    if (nextBench.length > benchLimit) {
       shouldDeny = true;
       denyKind = 'benchmark-quota';
-      denyLimit = limits.benchmark;
+      denyLimit = benchLimit;
       currentList = benchList;
       return;
-    }
-    let segLimit = limits.directWrite;
-    if (nextList.length > segLimit && escalateTier(state)) {
-      escalated = true;
-      tierAfter = state.taskTier;
-      segLimit = tierLimits(state.taskTier, strategy).directWrite;
     }
     if (nextList.length > segLimit) {
       shouldDeny = true;
@@ -253,7 +268,8 @@ function decide() {
 try {
   output(decide());
 } catch (error) {
-  output(process.env.PRO_HARNESS === 'codex' && currentMode() === 'enforce'
-    ? { decision: 'deny', reason: 'Codex guard failed safely: ' + String(error.message || error).slice(0,160) }
+  const errAdapter = adapterFor(getHarness() !== 'antigravity' ? getHarness() : detectHarness());
+  output(errAdapter.failClosedOnError && currentMode() === 'enforce'
+    ? { decision: 'deny', reason: `${errAdapter.id} guard failed safely: ` + String(error.message || error).slice(0, 160) }
     : ALLOW);
 }

@@ -115,6 +115,26 @@ await test('panel task-tier setting participates as an explicit source', () => {
   assert.equal(resolveTaskTier({ input: 'hello', env: {} }).tier, 'M');
 });
 
+await test('non-AGY harness without PRO_STATE_DIR ignores AGY panel task-tier.json', () => {
+  const fakeHome = path.join(TMP, 'fake-home');
+  const agyDir = path.join(fakeHome, '.gemini', 'antigravity', 'plugin_data', 'pro-flash-orchestrator');
+  const codexHome = path.join(TMP, 'isolated-codex');
+  fs.mkdirSync(agyDir, { recursive: true });
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.writeFileSync(path.join(agyDir, 'task-tier.json'), JSON.stringify({ tier: 'XL' }));
+  const script = `import { readTaskTierSetting } from './scripts/lib.mjs'; console.log(JSON.stringify(readTaskTierSetting()));`;
+  const env = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, CODEX_HOME: codexHome, PRO_HARNESS: 'codex' };
+  delete env.PRO_STATE_DIR;
+  delete env.ARGON_STATE_DIR;
+  delete env.PLUGIN_DATA;
+  const res = cp.spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: ROOT, encoding: 'utf8', timeout: 10000, windowsHide: true, env,
+  });
+  assert.ifError(res.error);
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual(JSON.parse(res.stdout), { tier: 'auto' });
+});
+
 await test('escalation rises one tier at most once and stops at XL', () => {
   const s = { taskTier: 'S', tierSource: 'heuristic', tierEscalated: false };
   assert.equal(escalateTier(s), true);
@@ -124,13 +144,19 @@ await test('escalation rises one tier at most once and stops at XL', () => {
   assert.equal(escalateTier(xl), false);
 });
 
-await test('tier limits: M equals v0.8.1 and relaxed doubles read/write only', () => {
+await test('tier limits: M equals v0.8.1 and relaxed doubles read/write/benchmark (capped at directWrite)', () => {
   assert.deepEqual(tierLimits('M', ''), { tier: 'M', directRead: 3, directWrite: 2, benchmark: 2, fanout: 5, batches: 1, auditCap: 10 });
   const relaxed = tierLimits('M', 'flash-main-relaxed');
   assert.equal(relaxed.directRead, 6);
   assert.equal(relaxed.directWrite, 4);
-  assert.equal(relaxed.benchmark, 2);
+  assert.equal(relaxed.benchmark, 4);
+  assert.equal(relaxed.fanout, 5);
+  assert.equal(relaxed.batches, 1);
   assert.equal(relaxed.auditCap, 10);
+  const sRelaxed = tierLimits('S', 'flash-main-relaxed');
+  assert.equal(sRelaxed.directRead, 4);
+  assert.equal(sRelaxed.directWrite, 2);
+  assert.equal(sRelaxed.benchmark, 2);
   assert.deepEqual(tierLimits('S', ''), { tier: 'S', directRead: 2, directWrite: 1, benchmark: 1, fanout: 2, batches: 1, auditCap: 6 });
 });
 
@@ -226,6 +252,93 @@ await test('flash-main-relaxed multiplier: explicit M reads cap at 6', () => {
     assert.equal(decision(read('relaxed', input, files[i], flash)), 'allow', 'read ' + (i + 1));
   }
   assert.equal(decision(read('relaxed', input, files[6], flash)), 'deny');
+});
+
+await test('session-start + pre-invocation taskTier=M with flash-main-relaxed allows 4 benchmark writes before dispatch and denies 5th', () => {
+  const input = 'routine maintenance task';
+  const flash = { modelName: 'Gemini 3.8 Flash' };
+  hook('session-start.mjs', base('relaxed-w', input, flash));
+  turn('relaxed-w', input, flash);
+  assert.equal(state('relaxed-w').taskTier, 'M');
+  for (let i = 0; i < 4; i += 1) {
+    assert.equal(decision(hook('guard-write-file.mjs', base('relaxed-w', input, {
+      ...flash, toolCall: { name: 'edit_file', args: { Path: files[i] } },
+    }))), 'allow', 'write ' + (i + 1));
+  }
+  assert.equal(decision(hook('guard-write-file.mjs', base('relaxed-w', input, {
+    ...flash, toolCall: { name: 'edit_file', args: { Path: files[4] } },
+  }))), 'deny');
+});
+
+await test('heuristic S tier escalates to M on 2nd write before dispatch; explicit S denies 2nd write', () => {
+  const sInput = 'fix src/only.js';
+  turn('s-write-esc', sInput);
+  assert.equal(state('s-write-esc').taskTier, 'S');
+  assert.equal(decision(write('s-write-esc', sInput, files[0])), 'allow');
+  assert.equal(decision(write('s-write-esc', sInput, files[1])), 'allow', '2nd write escalates S->M');
+  assert.equal(state('s-write-esc').taskTier, 'M');
+  assert.equal(state('s-write-esc').tierEscalated, true);
+  assert.equal(decision(write('s-write-esc', sInput, files[2])), 'deny', 'already escalated once this turn');
+
+  const expInput = '[SCALE=S] fix src/only.js';
+  turn('s-write-exp', expInput);
+  assert.equal(state('s-write-exp').taskTier, 'S');
+  assert.equal(decision(write('s-write-exp', expInput, files[0])), 'allow');
+  assert.equal(decision(write('s-write-exp', expInput, files[1])), 'deny', 'explicit S never escalates');
+  assert.equal(state('s-write-exp').taskTier, 'S');
+  assert.equal(state('s-write-exp').tierEscalated, false);
+});
+
+await test('research dispatches do not consume batchesUsed (research -> self succeeds under M tier)', () => {
+  const mInput = 'routine maintenance task';
+  turn('res-batch', mInput);
+  assert.equal(state('res-batch').taskTier, 'M');
+  assert.equal(decision(spawn('res-batch', mInput, 'rb-1', 'research')), 'allow');
+  assert.equal(Boolean(state('res-batch').batchStarted), false);
+  assert.equal(Number(state('res-batch').batchesUsed || 0), 0);
+  assert.equal(decision(spawn('res-batch', mInput, 'rb-2', 'self')), 'allow', 'self succeeds after research');
+  assert.equal(state('res-batch').batchesUsed, 1);
+  assert.equal(decision(spawn('res-batch', mInput, 'rb-3', 'self')), 'deny', '2nd self batch denied under M');
+
+  turn('res-same', mInput);
+  assert.equal(decision(spawn('res-same', mInput, 'rs-1', 'research')), 'allow');
+  assert.equal(decision(spawn('res-same', mInput, 'rs-1', 'self')), 'allow');
+  assert.equal(state('res-same').batchesUsed, 1);
+  assert.equal(decision(spawn('res-same', mInput, 'rs-2', 'self')), 'deny', '2nd self batch denied even when 1st shared batch with research');
+});
+
+await test('Cursor StrReplace/SearchReplace/Delete/EditNotebook map to write_file and read_lints/write_todos/list_agents are not misclassified', () => {
+  for (const [toolName, extraInput] of [
+    ['StrReplace', { path: files[0] }],
+    ['SearchReplace', { file_path: files[1] }],
+    ['Delete', { path: files[2] }],
+    ['EditNotebook', { target_notebook: path.join(WORKSPACE, 'nb.ipynb') }],
+  ]) {
+    const normalized = lib.normalizeIncomingPayload({
+      hook_event_name: 'preToolUse', conversation_id: 'cursor-write-map',
+      cursor_version: '2.1', tool_name: toolName, tool_input: extraInput,
+    }, 'cursor');
+    assert.equal(normalized.toolCall?.name, 'write_file', toolName);
+    assert.ok(normalized.toolCall?.args?.Path, `${toolName} Path`);
+  }
+
+  for (const unknownTool of ['read_lints', 'write_todos', 'list_agents']) {
+    const normalized = lib.normalizeIncomingPayload({
+      hook_event_name: 'preToolUse', conversation_id: 'cursor-unknown-map',
+      cursor_version: '2.1', tool_name: unknownTool, tool_input: { file_path: files[0] },
+    }, 'cursor');
+    assert.equal(normalized.toolCall?.name, unknownTool, `${unknownTool} must stay unmapped`);
+  }
+
+  // Guard enforcement check: StrReplace + SearchReplace + 3rd StrReplace hits M=2 benchmark cap.
+  const cursorPayload = (toolName, file) => ({
+    hook_event_name: 'preToolUse', conversation_id: 'cursor-write-guard',
+    cursor_version: '2.1', workspace_roots: [WORKSPACE], prompt: 'routine task',
+    tool_name: toolName, tool_input: { path: file },
+  });
+  assert.equal(decision(hook('guard-write-file.mjs', cursorPayload('StrReplace', files[0]))), 'allow');
+  assert.equal(decision(hook('guard-write-file.mjs', cursorPayload('SearchReplace', files[1]))), 'allow');
+  assert.equal(decision(hook('guard-write-file.mjs', cursorPayload('StrReplace', files[2]))), 'deny');
 });
 
 await test('git status signal: many changed files resolve to XL', () => {

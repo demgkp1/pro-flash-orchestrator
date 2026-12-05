@@ -11,7 +11,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { PLUGIN_DIR, PLUGIN_VERSION, currentMode, detectModelCapabilities, getHarness, isNativeOrchestrator, isSubAgent, lastUserInput, logDecision, output, pruneStaleSessions, readPayload, readUpdateNotice, resolveTaskTier, setContext, targetWorkerModel, tierLimits, updateSession } from './lib.mjs';
+import { PLUGIN_DIR, PLUGIN_VERSION, countChangedFiles, currentMode, detectModelCapabilities, getHarness, isNativeOrchestrator, isSubAgent, lastUserInput, logDecision, output, pruneStaleSessions, readPayload, readUpdateNotice, resolveTaskTier, setContext, targetWorkerModel, tierLimits, updateSession } from './lib.mjs';
 
 const RULES = '[Pro-Flash Orchestrator Active]';
 const DOCTOR = fs.existsSync(path.join(PLUGIN_DIR, 'scripts', 'doctor.mjs'))
@@ -52,7 +52,11 @@ if (mode === 'off') {
   const native = isNativeOrchestrator(payload);
   // Tier from the core-layer table (design §5): M reproduces the legacy
   // 3 reads / 2 writes, flash-main-relaxed doubles them via the multiplier.
-  const tierInfo = resolveTaskTier({ input: lastUserInput(payload) });
+  const workspace = Array.isArray(payload.workspacePaths) ? payload.workspacePaths[0] || '' : (payload.cwd || '');
+  const tierInfo = resolveTaskTier({
+    input: lastUserInput(payload),
+    changedFiles: countChangedFiles(workspace),
+  });
   const limits = tierLimits(tierInfo.tier, strategy);
   const reads = limits.directRead;
   const writes = limits.directWrite;

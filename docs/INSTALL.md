@@ -56,11 +56,14 @@ node "{{MAINTENANCE_DIR}}/scripts/test-capabilities.mjs"
 node "{{MAINTENANCE_DIR}}/scripts/test-install.mjs"
 node "{{MAINTENANCE_DIR}}/scripts/test-codex.mjs"
 node "{{MAINTENANCE_DIR}}/scripts/test-update.mjs"
+node "{{MAINTENANCE_DIR}}/scripts/test-check-update-worker.mjs"
 node "{{MAINTENANCE_DIR}}/scripts/test-contract-dual-track.mjs"
+node "{{MAINTENANCE_DIR}}/scripts/test-codex-marketplace.mjs"
 node "{{MAINTENANCE_DIR}}/scripts/test-adapter-consistency.mjs"
 node "{{MAINTENANCE_DIR}}/scripts/test-cursor.mjs"
 node "{{MAINTENANCE_DIR}}/scripts/test-tiers.mjs"
 node "{{MAINTENANCE_DIR}}/scripts/test-skill-pack.mjs"
+node --test "{{MAINTENANCE_DIR}}/scripts/test-panel-settings.mjs" "{{MAINTENANCE_DIR}}/scripts/test-panel-api.mjs"
 ```
 
 ## 决策复盘

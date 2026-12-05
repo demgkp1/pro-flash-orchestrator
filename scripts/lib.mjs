@@ -331,6 +331,12 @@ export const HARNESS_ADAPTERS = {
     id: 'antigravity',
     capabilityLevel: 'L2',
     workerFallback: 'flash',
+    failClosedOnError: false,
+    supportsSubagentIdentity: true,
+    supportsSpawnPool: true,
+    usesBrainArtifacts: true,
+    proRequiresUserMarker: true,
+    enforcesSubagentModelEnum: true,
     // Antigravity payloads already arrive in the canonical shape.
     toolClasses: {
       read: ['read_file', 'view_file', 'view_content_chunk'],
@@ -343,6 +349,12 @@ export const HARNESS_ADAPTERS = {
     id: 'claude',
     capabilityLevel: 'L2',
     workerFallback: 'haiku',
+    failClosedOnError: false,
+    supportsSubagentIdentity: true,
+    supportsSpawnPool: false,
+    usesBrainArtifacts: false,
+    proRequiresUserMarker: false,
+    enforcesSubagentModelEnum: false,
     toolClasses: {
       read: ['Read', 'read_file', 'view_file'],
       write: ['Write', 'Edit', 'MultiEdit', 'apply_patch', 'write_file', 'edit_file'],
@@ -354,6 +366,12 @@ export const HARNESS_ADAPTERS = {
     id: 'codex',
     capabilityLevel: 'L2',
     workerFallback: 'gpt-5-mini',
+    failClosedOnError: true,
+    supportsSubagentIdentity: true,
+    supportsSpawnPool: false,
+    usesBrainArtifacts: false,
+    proRequiresUserMarker: true,
+    enforcesSubagentModelEnum: false,
     toolClasses: {
       read: ['Read', 'read_file', 'view_file'],
       write: ['Write', 'Edit', 'MultiEdit', 'apply_patch', 'write_file', 'edit_file'],
@@ -369,10 +387,19 @@ export const HARNESS_ADAPTERS = {
     // so Cursor lands as L1 (design §4.3 hybrid).
     capabilityLevel: 'L1',
     workerFallback: 'flash',
+    failClosedOnError: false,
+    supportsSubagentIdentity: false,
+    supportsSpawnPool: false,
+    usesBrainArtifacts: false,
+    proRequiresUserMarker: false,
+    enforcesSubagentModelEnum: false,
     toolClasses: {
-      read: ['read_file', 'Read'],
-      write: ['edit_file', 'write_file', 'Edit', 'Write'],
-      shell: ['run_command', 'shell', 'exec_command'],
+      read: ['read_file', 'Read', 'view_file'],
+      write: [
+        'edit_file', 'write_file', 'Edit', 'Write', 'MultiEdit', 'apply_patch',
+        'StrReplace', 'SearchReplace', 'Delete', 'EditNotebook',
+      ],
+      shell: ['run_command', 'shell', 'Shell', 'Bash', 'exec_command', 'run_terminal_cmd'],
       spawn: ['invoke_subagent', 'Task', 'Agent'],
     },
   },
@@ -382,6 +409,12 @@ export const HARNESS_ADAPTERS = {
     // (design §4.4), no runtime adapter and no guard claims.
     capabilityLevel: 'L0',
     workerFallback: 'flash',
+    failClosedOnError: false,
+    supportsSubagentIdentity: false,
+    supportsSpawnPool: false,
+    usesBrainArtifacts: false,
+    proRequiresUserMarker: false,
+    enforcesSubagentModelEnum: false,
     toolClasses: { read: [], write: [], shell: [], spawn: [] },
   },
 };
@@ -402,9 +435,9 @@ export function adapterCapability(harness = HARNESS) {
 }
 
 export function detectHarness(rawPayload) {
+  if (Object.hasOwn(HARNESS_ADAPTERS, process.env.PRO_HARNESS)) return process.env.PRO_HARNESS;
   const raw = rawPayload && typeof rawPayload === 'object' ? rawPayload : null;
   if (!raw) return 'antigravity';
-  if (Object.hasOwn(HARNESS_ADAPTERS, process.env.PRO_HARNESS)) return process.env.PRO_HARNESS;
   // Cursor hook payloads carry cursor_version / generation_id / workspace_roots
   // and never the Claude/Codex session_id + tool_name pair.
   if (raw.cursor_version !== undefined || typeof raw.generation_id === 'string' ||
@@ -791,7 +824,13 @@ export const TIER_TABLE = {
   XL: { directRead: 8, directWrite: 4, benchmark: 2, fanout: 5, batches: 3, auditCap: 20 },
 };
 
-const TASK_TIER_FILE = path.join(path.dirname(PANEL_SETTINGS_FILE), 'task-tier.json');
+const isAgyHarness = (harness) => !harness || harness === 'antigravity';
+const TASK_TIER_FILE = path.join(
+  explicitStateDir || !isAgyHarness(process.env.PRO_HARNESS)
+    ? STATE_DIR
+    : path.dirname(PANEL_SETTINGS_FILE),
+  'task-tier.json'
+);
 export const TASK_TIER_CHOICES = ['auto', ...TIER_ORDER];
 
 function checkedTaskTierSetting(value) {
@@ -806,10 +845,13 @@ function checkedTaskTierSetting(value) {
   return { tier };
 }
 
-/** Panel "task scale" setting, stored beside worker-settings.json. */
-export function readTaskTierSetting() {
+/** Panel "task scale" setting, stored beside worker-settings.json (AGY) or STATE_DIR. */
+export function readTaskTierSetting(harness = process.env.PRO_HARNESS || HARNESS) {
   try {
-    return checkedTaskTierSetting(JSON.parse(fs.readFileSync(TASK_TIER_FILE, 'utf8')));
+    const file = !explicitStateDir && !isAgyHarness(harness)
+      ? path.join(STATE_DIR, 'task-tier.json')
+      : TASK_TIER_FILE;
+    return checkedTaskTierSetting(JSON.parse(fs.readFileSync(file, 'utf8')));
   } catch { return { tier: 'auto' }; }
 }
 
@@ -856,6 +898,7 @@ export function countChangedFiles(workspace) {
       encoding: 'utf8',
       timeout: 1500,
       stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
     });
     if (res.status === 0 && res.stdout) {
       return res.stdout.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
@@ -889,17 +932,20 @@ export function resolveTaskTier({ input = '', changedFiles = 0, env = process.en
 
 /**
  * Effective limits for a tier under a session strategy. flash-main-relaxed
- * multiplies direct reads/writes by 2 (design §4.3 v1); benchmark, fan-out,
- * batches and the Audit cap are never multiplied.
+ * multiplies direct reads/writes by 2 (design §4.3 v1), and scales benchmark
+ * writes proportionally capped at directWrite (so M matches v0.8.1's 4-file
+ * Flash direct write limit); fan-out, batches and the Audit cap are never
+ * multiplied.
  */
 export function tierLimits(tier, strategy = '') {
   const base = TIER_TABLE[tier] || TIER_TABLE.M;
   const mult = strategy === 'flash-main-relaxed' ? 2 : 1;
+  const directWrite = base.directWrite * mult;
   return {
     tier: TIER_TABLE[tier] ? tier : 'M',
     directRead: base.directRead * mult,
-    directWrite: base.directWrite * mult,
-    benchmark: base.benchmark,
+    directWrite,
+    benchmark: Math.min(base.benchmark * mult, directWrite),
     fanout: base.fanout,
     batches: base.batches,
     auditCap: base.auditCap,
@@ -1108,6 +1154,8 @@ function normalizeClaudeCodexPayload(raw, harness) {
  * supports both `offset`/`limit` and `start_line`/`end_line` read slices,
  * and falls back to the session's `lastUserInput` when an event omits prompt text.
  */
+const canonicalToolKey = (name) => String(name || '').trim().replace(/[\s_-]+/g, '').toLowerCase();
+
 function normalizeCursorPayload(raw, harness) {
   raw._harness = harness;
   if (raw._rawToolInput === undefined) {
@@ -1134,18 +1182,23 @@ function normalizeCursorPayload(raw, harness) {
 
   if (!raw.toolCall) {
     const event = String(raw.hook_event_name || '');
-    if (event === 'preToolUse') {
+    if (event === 'preToolUse' && raw.tool_name) {
       // Generic tool gate: tool_name/tool_input mirror the Claude-Codex shape.
       const rawTool = String(raw.tool_name || '');
       if (raw._rawToolName === undefined) raw._rawToolName = rawTool;
-      const input = raw.tool_input && typeof raw.tool_input === 'object' ? raw.tool_input : {};
+      const toolKey = canonicalToolKey(rawTool);
+      const input = raw.tool_input && typeof raw.tool_input === 'object'
+        ? raw.tool_input
+        : toolKey === 'applypatch' && typeof raw.tool_input === 'string' ? { input: raw.tool_input } : {};
       raw._rawToolInput = { ...input };
-      const lower = rawTool.toLowerCase();
-      if (lower.includes('shell') || lower === 'bash' || lower.includes('exec')) {
+      const classes = adapterFor(harness).toolClasses;
+      const matchesClass = (list) => Array.isArray(list) && list.some((entry) => canonicalToolKey(entry) === toolKey);
+
+      if (matchesClass(classes.shell)) {
         const cmd = splitArgsCommand(input.command || input.cmd || '');
         raw.toolCall = { name: 'run_command', args: { ...input, CommandLine: cmd } };
-      } else if (lower.includes('read')) {
-        const filePath = input.file_path || input.path || input.AbsolutePath || '';
+      } else if (matchesClass(classes.read)) {
+        const filePath = input.file_path || input.path || input.AbsolutePath || input.Path || input.FilePath || '';
         const args = { ...input, ...(filePath ? { AbsolutePath: filePath, Path: filePath, filePath } : {}) };
         if (input.start_line !== undefined || input.end_line !== undefined) {
           const startLine = Number(input.start_line);
@@ -1162,12 +1215,15 @@ function normalizeCursorPayload(raw, harness) {
           }
         }
         raw.toolCall = { name: 'read_file', args };
-      } else if (lower.includes('write') || lower.includes('edit') || lower.includes('patch')) {
-        const patchPaths = lower.includes('patch') ? extractApplyPatchPaths(input) : [];
-        if (patchPaths.length > 0) raw._patchPaths = patchPaths;
-        const targetPath = patchPaths[0] || input.file_path || input.path || input.AbsolutePath || '';
+      } else if (matchesClass(classes.write)) {
+        const isPatch = toolKey === 'applypatch';
+        const patchPaths = isPatch ? extractApplyPatchPaths(input) : [];
+        if (isPatch) raw._patchPaths = patchPaths;
+        const targetPath = patchPaths[0] || input.file_path || input.path || input.AbsolutePath ||
+          input.target_file || input.target_notebook || input.notebook_path ||
+          input.Path || input.TargetFile || input.FilePath || '';
         raw.toolCall = { name: 'write_file', args: { ...input, ...(targetPath ? { Path: targetPath } : {}) } };
-      } else if (lower.includes('task') || lower.includes('subagent') || lower.includes('agent')) {
+      } else if (matchesClass(classes.spawn)) {
         const subType = String(input.subagent_type || input.agent_type || 'self').toLowerCase();
         const typeName = subType.includes('explore') || subType.includes('research') || subType.includes('plan')
           ? 'research' : 'self';
@@ -1178,6 +1234,8 @@ function normalizeCursorPayload(raw, harness) {
           name: 'invoke_subagent',
           args: { ...input, TypeName: typeName, Model: input.model || 'inherit', Prompt: String(prompt || '') },
         };
+      } else {
+        raw.toolCall = { name: rawTool, args: { ...input } };
       }
     } else if (event === 'beforeShellExecution' || event === 'beforeMCPExecution') {
       const cmd = typeof raw.command === 'string' ? raw.command

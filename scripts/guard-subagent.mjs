@@ -15,6 +15,8 @@ import path from 'node:path';
 import {
   ALLOW,
   STATE_DIR,
+  adapterFor,
+  detectHarness,
   getHarness,
   currentMode,
   economicAgyModel,
@@ -58,7 +60,7 @@ function clean(value) {
 function artifactDir(payload) {
   const dir = String((payload && payload.artifactDirectoryPath) || '').trim();
   if (dir) return dir;
-  if (getHarness() !== 'antigravity') {
+  if (!adapterFor().usesBrainArtifacts) {
     const rawConv = String((payload && payload.conversationId) || '').trim() || 'default';
     return path.join(STATE_DIR, 'reports', rawConv.replace(/[<>:"/\\|?*]/g, '_'));
   }
@@ -173,6 +175,7 @@ function decide() {
 
         let batchCount = isNewBatch ? 0 : Number(state.currentBatchSpawns || 0);
         let researchBatchCount = isNewBatch ? 0 : Number(state.currentBatchResearchSpawns || 0);
+        const batchHasSelf = isNewBatch ? false : Boolean(state.currentBatchHasSelf);
 
         if (!isDoctor && batchCount >= fanoutCap) {
           quotaDeny = true;
@@ -181,8 +184,10 @@ function decide() {
           return state;
         }
 
-        if (!isDoctor && isNewBatch && limits && state.batchStarted &&
-            Number(state.batchesUsed || 1) >= limits.batches) {
+        // Only implementation dispatches (non-research) consume a turn batch;
+        // research→self must not be blocked by batch=1 on S/M tiers.
+        if (!isDoctor && typeName !== 'research' && limits && !batchHasSelf &&
+            state.batchStarted && Number(state.batchesUsed || 1) >= limits.batches) {
           quotaDeny = true;
           denyReason =
             `【批次守门拦截】本轮任务规模档位 ${state.taskTier} 每轮最多 ${limits.batches} 个派单批次，已用满。请结束当前回复轮次，等待本批子代理汇报后在下一轮继续，或在用户输入中用 [SCALE=L] / [SCALE=XL] 显式指定更大规模。`;
@@ -197,10 +202,12 @@ function decide() {
           state.auditPendingWakeup = false;
           state.batchFileClaims = {};
           state.benchmarkWrites = [];
-          if (limits) {
-            state.batchesUsed = state.batchStarted ? Number(state.batchesUsed || 1) + 1 : 1;
-            state.batchStarted = true;
-          }
+          state.currentBatchHasSelf = false;
+        }
+        if (typeName !== 'research' && limits && !state.currentBatchHasSelf) {
+          state.batchesUsed = state.batchStarted ? Number(state.batchesUsed || 1) + 1 : 1;
+          state.batchStarted = true;
+          state.currentBatchHasSelf = true;
         }
         state.currentBatchSpawns = batchCount;
         state.currentBatchResearchSpawns = researchBatchCount;
@@ -241,7 +248,7 @@ function decide() {
         return mode === 'enforce' ? { decision: 'deny', reason: denyReason } : ALLOW;
       }
 
-      if (!isDoctor && getHarness() === 'antigravity') {
+      if (!isDoctor && adapterFor().supportsSpawnPool) {
         markSubagentSpawn(convId);
       }
     } else if (tool === SEND) {
@@ -266,17 +273,19 @@ function decide() {
     const promptKey = typeof args.Prompt === 'string' ? 'Prompt' : typeof args.prompt === 'string' ? 'prompt' : null;
     const prompt = promptKey ? String(args[promptKey]) : '';
     const harness = getHarness();
-    const agy = harness === 'antigravity';
-    const forced = agy ? userAllowsAgyPro(payload)
-      : (harness !== 'codex' && FORCE_PATTERN.test(prompt)) || FORCE_PATTERN.test(lastUserInput(payload));
+    const adapter = adapterFor(harness);
+    const agyEnum = Boolean(adapter.enforcesSubagentModelEnum);
+    const forced = agyEnum
+      ? userAllowsAgyPro(payload)
+      : (!adapter.proRequiresUserMarker && FORCE_PATTERN.test(prompt)) || FORCE_PATTERN.test(lastUserInput(payload));
     const model = clean(args.Model);
     const lower = model.toLowerCase();
     const currentModel = String((payload && payload.modelName) || '').toLowerCase();
 
     let targetModel;
     if (isNativeOrchestrator(payload)) {
-      if (agy && lower === 'pro' && !forced) targetModel = economicAgyModel(payload);
-    } else if (!forced || agy) {
+      if (agyEnum && lower === 'pro' && !forced) targetModel = economicAgyModel(payload);
+    } else if (!forced || agyEnum) {
       const preferred = targetWorkerModel(harness, typeName, payload);
       // A configured pro can take effect on an authorized turn. Otherwise keep
       // the old pass-through for genuine force requests (including host IDs).
@@ -350,7 +359,8 @@ function decide() {
 try {
   output(decide());
 } catch (error) {
-  output(process.env.PRO_HARNESS === 'codex' && currentMode() === 'enforce'
-    ? { decision: 'deny', reason: 'Codex guard failed safely: ' + String(error.message || error).slice(0,160) }
+  const errAdapter = adapterFor(getHarness() !== 'antigravity' ? getHarness() : detectHarness());
+  output(errAdapter.failClosedOnError && currentMode() === 'enforce'
+    ? { decision: 'deny', reason: `${errAdapter.id} guard failed safely: ` + String(error.message || error).slice(0, 160) }
     : ALLOW);
 }

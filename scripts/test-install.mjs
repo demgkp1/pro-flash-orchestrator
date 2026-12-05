@@ -101,7 +101,9 @@ try {
     checkState();
   });
   test('Git checkouts, unsafe target directories and protected manifest paths are rejected', () => {
-    assert.throws(() => installRuntime(ROOT_DIR), /separate/);
+    // A worktree may live in a differently named folder; the name check then fires first.
+    const rootNamed = path.basename(ROOT_DIR).toLowerCase() === 'pro-flash-orchestrator';
+    assert.throws(() => installRuntime(ROOT_DIR), rootNamed ? /separate/ : /separate|must be named/);
     assert.throws(() => installRuntime(TMP), /must be named/);
     fs.mkdirSync(path.join(target, '.git'));
     try { assert.throws(() => installRuntime(target), /Git checkout/); }

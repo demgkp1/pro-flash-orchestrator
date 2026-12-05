@@ -435,6 +435,95 @@ async function test4_recursionAndPollingGuards() {
   console.log('  PASS 多 Agent 并发安全与互斥红线契约自动注入验证通过！');
 }
 
+async function test5_systemWakeupAndAuditReset() {
+  console.log('\n[TEST 5] <SYSTEM_MESSAGE> 唤醒继承档位/批次与真实新轮次清理 auditPendingWakeup');
+  const convId = 'test-system-wakeup-conv';
+  const sessFile = path.join(SESSION_DIR, `${convId}.json`);
+  const lockFile = path.join(SESSION_DIR, `${convId}.lock`);
+  const mainTranscript = path.join(TMP_DIR, 'main-wakeup.jsonl');
+  fs.writeFileSync(mainTranscript, JSON.stringify({ source: 'USER_EXPLICIT', content: '[SCALE=L] 实现模块 A 与 B' }) + '\n', 'utf8');
+  try { fs.unlinkSync(sessFile); } catch {}
+  try { fs.unlinkSync(lockFile); } catch {}
+
+  runHook('pre-invocation.mjs', {
+    conversationId: convId,
+    transcriptPath: mainTranscript,
+    workspacePaths: [PLUGIN_DIR],
+    lastUserInput: '[SCALE=L] 实现模块 A 与 B',
+  });
+  let state = readSession(convId);
+  assert.equal(state.taskTier, 'L');
+  assert.equal(state.tierSource, 'explicit');
+  assert.equal(state.batchesUsed, 0);
+
+  const researchOut = runHook('guard-subagent.mjs', {
+    conversationId: convId,
+    transcriptPath: mainTranscript,
+    lastUserInput: '[SCALE=L] 实现模块 A 与 B',
+    toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'flash', Prompt: '调研模块' } },
+  });
+  assert.equal(researchOut.decision, 'allow');
+  state = readSession(convId);
+  assert.equal(state.batchesUsed, 0);
+
+  runHook('pre-invocation.mjs', {
+    conversationId: convId,
+    transcriptPath: mainTranscript,
+    workspacePaths: [PLUGIN_DIR],
+    lastUserInput: '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T00:00:00Z sender=sub-1 content=调研完成\n</SYSTEM_MESSAGE>',
+  });
+  state = readSession(convId);
+  assert.equal(state.taskTier, 'L', 'System wakeup after research must keep [SCALE=L] tier');
+  assert.equal(state.tierSource, 'explicit', 'System wakeup must keep explicit tierSource');
+  assert.equal(state.batchesUsed, 0);
+
+  const selfOut = runHook('guard-subagent.mjs', {
+    conversationId: convId,
+    transcriptPath: mainTranscript,
+    lastUserInput: '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T00:00:00Z sender=sub-1 content=调研完成\n</SYSTEM_MESSAGE>',
+    toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Model: 'flash', Prompt: '实现模块' } },
+  });
+  assert.equal(selfOut.decision, 'allow');
+  state = readSession(convId);
+  assert.equal(state.phase, 'audit');
+  assert.equal(state.auditPendingWakeup, true);
+  assert.equal(state.batchesUsed, 1);
+  assert.equal(state.batchStarted, true);
+
+  runHook('pre-invocation.mjs', {
+    conversationId: convId,
+    transcriptPath: mainTranscript,
+    workspacePaths: [PLUGIN_DIR],
+    lastUserInput: '<SYSTEM_MESSAGE>\nTask id sub-2 finished\n</SYSTEM_MESSAGE>',
+  });
+  state = readSession(convId);
+  assert.equal(state.taskTier, 'L', 'Task finished wakeup must keep [SCALE=L] tier');
+  assert.equal(state.tierSource, 'explicit', 'Task finished wakeup must keep explicit tierSource');
+  assert.equal(state.batchesUsed, 1, 'Task finished wakeup must not reset batchesUsed');
+  assert.equal(state.batchStarted, true, 'Task finished wakeup must keep batchStarted');
+  assert.equal(state.phase, 'audit', 'Task finished wakeup must keep audit phase');
+  assert.equal(state.auditPendingWakeup, true, 'System wakeup must not clear auditPendingWakeup before real user turn');
+
+  runHook('pre-invocation.mjs', {
+    conversationId: convId,
+    transcriptPath: mainTranscript,
+    workspacePaths: [TMP_DIR],
+    lastUserInput: '只修复 src/typo.js 的拼写',
+  });
+  state = readSession(convId);
+  assert.equal(state.auditPendingWakeup, false, 'Real new user turn must clear residual auditPendingWakeup');
+  assert.equal(state.phase, 'explore', 'Real new user turn must exit audit phase instead of locking old turn');
+  assert.equal(state.auditSliceQuota, 0);
+  assert.equal(state.batchesUsed, 0);
+  assert.equal(state.taskTier, 'S');
+  assert.equal(state.tierSource, 'heuristic');
+
+  try { fs.unlinkSync(mainTranscript); } catch {}
+  try { fs.unlinkSync(sessFile); } catch {}
+  try { fs.unlinkSync(lockFile); } catch {}
+  console.log('  PASS <SYSTEM_MESSAGE> 唤醒继承档位/批次与真实新轮次清理 auditPendingWakeup 验证通过！');
+}
+
 process.on('exit', () => {
   try {
     fs.rmSync(TMP_DIR, { recursive: true, force: true });
@@ -450,6 +539,7 @@ async function main() {
     await test2_spawnPoolClaims();
     await test3_quotaAndDynamicRead();
     await test4_recursionAndPollingGuards();
+    await test5_systemWakeupAndAuditReset();
     console.log('\n====================================================');
     console.log('🎉 所有并发、配额与守门集成测试 100% 通过！');
     console.log('====================================================\n');

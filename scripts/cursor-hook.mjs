@@ -34,10 +34,36 @@ const lib = await import('./lib.mjs');
 const PERMISSION_EVENTS = new Set([
   'beforeShellExecution', 'beforeMCPExecution', 'beforeReadFile', 'preToolUse', 'subagentStart',
 ]);
+const NON_PERMISSION_EVENTS = new Set(['sessionStart', 'afterFileEdit', 'stop']);
 const emit = (value) => process.stdout.write(JSON.stringify(value));
 
-const TOKEN_TTL_MS = 15_000;
+const TOKEN_TTL_MS = 5_000;
 const TOKEN_MAX_ITEMS = 20;
+
+function inferEvent(rawObj) {
+  if (rawObj && typeof rawObj === 'object' && !Array.isArray(rawObj) &&
+      typeof rawObj.hook_event_name === 'string' && rawObj.hook_event_name) {
+    return rawObj.hook_event_name;
+  }
+  for (let i = 2; i < process.argv.length; i += 1) {
+    const arg = String(process.argv[i] || '');
+    if (arg.startsWith('--event=')) return arg.slice('--event='.length);
+    if (arg === '--event' && process.argv[i + 1]) return String(process.argv[i + 1]);
+    if (PERMISSION_EVENTS.has(arg) || NON_PERMISSION_EVENTS.has(arg) || arg === 'beforeSubmitPrompt') return arg;
+  }
+  return String(process.env.CURSOR_HOOK_EVENT || process.env.HOOK_EVENT_NAME || '');
+}
+
+function failOpenResponse(event) {
+  if (event === 'beforeSubmitPrompt') return { continue: true };
+  if (NON_PERMISSION_EVENTS.has(event)) return {};
+  return { permission: 'allow' };
+}
+
+function denyPermission(reason) {
+  const text = String(reason || '');
+  return { permission: 'deny', user_message: text, agent_message: text };
+}
 
 function normalizeFileKey(rawPath, payload) {
   const resolved = lib.resolvePath(rawPath, payload);
@@ -53,7 +79,7 @@ function pruneTokens(list, now = Date.now()) {
 }
 
 function recordCursorToken(convId, field, token) {
-  if (!convId || convId === 'unknown') return;
+  if (!convId || convId === 'unknown' || !token || typeof token.gen !== 'string' || !token.gen) return;
   const now = Date.now();
   lib.updateSession(convId, (state) => {
     const items = pruneTokens(state[field], now);
@@ -62,13 +88,13 @@ function recordCursorToken(convId, field, token) {
   });
 }
 
-function consumeCursorToken(convId, field, matcher) {
-  if (!convId || convId === 'unknown') return false;
+function consumeCursorToken(convId, field, gen, matcher) {
+  if (!convId || convId === 'unknown' || typeof gen !== 'string' || !gen) return false;
   const now = Date.now();
   let consumed = false;
   lib.updateSession(convId, (state) => {
     const items = pruneTokens(state[field], now);
-    const idx = items.findIndex((item) => matcher(item, now));
+    const idx = items.findIndex((item) => Boolean(item.gen) && String(item.gen) === gen && matcher(item, now));
     if (idx >= 0) {
       items.splice(idx, 1);
       consumed = true;
@@ -78,9 +104,10 @@ function consumeCursorToken(convId, field, matcher) {
   return consumed;
 }
 
-function runGuard(script, payload) {
+function runGuard(script, payload, extraEnv = null) {
+  const env = extraEnv ? { ...process.env, ...extraEnv } : process.env;
   const result = spawnSync(process.execPath, [path.join(root, 'scripts', script)], {
-    input: JSON.stringify(payload), encoding: 'utf8', timeout: 9000, windowsHide: true, env: process.env,
+    input: JSON.stringify(payload), encoding: 'utf8', timeout: 7000, windowsHide: true, env,
   });
   if (result.error || result.status !== 0) throw new Error('Guard execution failed: ' + script);
   return JSON.parse(result.stdout || '{}');
@@ -89,8 +116,7 @@ function runGuard(script, payload) {
 /** Canonical guard output -> Cursor permission response. */
 function toPermission(out, rawInput = {}) {
   if (out && out.decision === 'deny') {
-    const reason = String(out.reason || '');
-    return { permission: 'deny', user_message: reason, agent_message: reason };
+    return denyPermission(out.reason);
   }
   if (out && out.decision === 'allow' && out.overwrite && typeof out.overwrite === 'object') {
     const updated = { ...rawInput };
@@ -102,9 +128,8 @@ function toPermission(out, rawInput = {}) {
       const key = ['prompt', 'task', 'message', 'description'].find((k) => typeof updated[k] === 'string') || 'prompt';
       updated[key] = out.overwrite.Prompt; applied = true;
     }
-    if (out.overwrite.Model !== undefined && 'model' in updated) {
-      updated.model = out.overwrite.Model; applied = true;
-    }
+    // Cursor has no "flash" model ID (subagent models come from .cursor/agents/*.md
+    // frontmatter), so Model rewrites are never injected into updated_input.
     if (out.overwrite.StartLine !== undefined || out.overwrite.EndLine !== undefined) {
       const useLineRange = updated.start_line !== undefined || updated.end_line !== undefined;
       if (useLineRange) {
@@ -134,31 +159,47 @@ function toPermission(out, rawInput = {}) {
   return { permission: 'allow' };
 }
 
-let raw = {};
+let raw = null;
 try {
-  raw = JSON.parse(fs.readFileSync(0, 'utf8'));
-  if (!raw || typeof raw !== 'object') throw new Error('Invalid Cursor hook payload');
+  const inputText = fs.readFileSync(0, 'utf8');
+  if (!inputText || !inputText.trim()) {
+    emit(failOpenResponse(inferEvent(null)));
+    process.exit(0);
+  }
+  raw = JSON.parse(inputText);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid Cursor hook payload');
   const event = String(raw.hook_event_name || '');
   const mode = lib.currentMode();
   const convId = String(raw.conversation_id || raw.session_id || 'unknown');
-  lib.logDecision({ hook: 'cursor-runtime', action: 'event', mode, event, model: String(raw.model || '') });
 
   if (mode === 'off') {
     emit(event === 'beforeSubmitPrompt' ? { continue: true } : PERMISSION_EVENTS.has(event) ? { permission: 'allow' } : {});
     process.exit(0);
   }
 
+  lib.logDecision({ hook: 'cursor-runtime', action: 'event', mode, event, model: String(raw.model || '') });
+
   if (event === 'sessionStart') {
-    const state = lib.readSession(convId);
-    const version = lib.PLUGIN_VERSION;
-    const tier = state.taskTier ? ` Tier=${state.taskTier}(${state.tierSource || 'heuristic'}).` : '';
-    emit({
-      additional_context:
-        `[Pro-Flash Orchestrator Active] Cursor adapter v${version}, capability level L1, mode=${mode}.${tier} ` +
-        'Hard guard (hooks): shell command gate, tool-call deny, subagent fan-out cap, oversized-read deny. ' +
-        'Rules-only (no runtime interception): dispatch contract text, same-batch file mutex, worker model choice, Audit sampling. ' +
-        'Workflow: probe with a research subagent when >=3 files are involved, write <=2 benchmark files yourself, fan out the rest in one batch, then audit by slices.',
-    });
+    const normalized = lib.normalizeIncomingPayload({
+      ...raw,
+      ...(raw.parent_conversation_id && !raw.parentConversationId ? { parentConversationId: raw.parent_conversation_id } : {}),
+    }, 'cursor');
+    if (lib.isSubAgent(normalized) || Boolean(raw.is_subagent || raw.is_background_agent)) {
+      lib.logDecision({ hook: 'cursor-runtime', action: 'skip-subagent', mode, event });
+      emit({});
+    } else {
+      if (typeof lib.pruneStaleSessions === 'function') lib.pruneStaleSessions();
+      const state = lib.readSession(convId);
+      const version = lib.PLUGIN_VERSION;
+      const tier = state.taskTier ? ` Tier=${state.taskTier}(${state.tierSource || 'heuristic'}).` : '';
+      emit({
+        additional_context:
+          `[Pro-Flash Orchestrator Active] Cursor adapter v${version}, capability level L1, mode=${mode}.${tier} ` +
+          'Hard guard (hooks): shell command gate, tool-call deny, subagent fan-out cap, oversized-read deny. ' +
+          'Rules-only (no runtime interception): dispatch contract text, same-batch file mutex, worker model choice, Audit sampling. ' +
+          'Workflow: probe with a research subagent when >=3 files are involved, write <=2 benchmark files yourself, fan out the rest in one batch, then audit by slices.',
+      });
+    }
   } else if (event === 'beforeSubmitPrompt') {
     // Turn bookkeeping only: tier resolution + turn resets live in
     // pre-invocation; its injectSteps cannot be delivered on Cursor.
@@ -176,7 +217,7 @@ try {
     const normalized = lib.normalizeIncomingPayload({ ...raw }, 'cursor');
     const cmd = String(normalized.toolCall?.args?.CommandLine || '');
     const gen = String(raw.generation_id || '');
-    if (cmd && consumeCursorToken(convId, 'pendingCursorShells', (item) => item.cmd === cmd && String(item.gen || '') === gen)) {
+    if (cmd && consumeCursorToken(convId, 'pendingCursorShells', gen, (item) => item.action === 'shell' && item.cmd === cmd)) {
       emit({ permission: 'allow' });
     } else {
       emit(toPermission(runGuard('guard-command.mjs', raw)));
@@ -188,13 +229,25 @@ try {
     const normalized = lib.normalizeIncomingPayload({ ...raw }, 'cursor');
     const fileKey = normalizeFileKey(lib.pickPath(normalized.toolCall?.args), normalized);
     const gen = String(raw.generation_id || '');
-    if (fileKey && consumeCursorToken(convId, 'pendingCursorReads', (item) => item.file === fileKey && String(item.gen || '') === gen)) {
+    if (fileKey && consumeCursorToken(convId, 'pendingCursorReads', gen, (item) => item.action === 'read' && item.file === fileKey)) {
       emit({ permission: 'allow' });
     } else {
-      const out = runGuard('guard-read-file.mjs', raw);
-      emit(out.decision === 'deny'
-        ? { permission: 'deny', user_message: String(out.reason || '') }
-        : { permission: 'allow' });
+      const out = runGuard('guard-read-file.mjs', raw, { PRO_NO_SLICE: '1' });
+      if (out.decision === 'deny') {
+        emit(denyPermission(out.reason));
+      } else {
+        if (out.overwrite) {
+          lib.logDecision({
+            hook: 'cursor-runtime',
+            action: 'slice-dropped',
+            mode,
+            event,
+            base: path.basename(String(raw.file_path || '')),
+            overwrite: out.overwrite,
+          });
+        }
+        emit({ permission: 'allow' });
+      }
     }
   } else if (event === 'preToolUse') {
     const normalized = lib.normalizeIncomingPayload({ ...raw }, 'cursor');
@@ -205,7 +258,7 @@ try {
       const out = runGuard('guard-read-file.mjs', guardPayload);
       if (out.decision === 'allow') {
         const fileKey = normalizeFileKey(lib.pickPath(normalized.toolCall?.args), normalized);
-        if (fileKey) recordCursorToken(convId, 'pendingCursorReads', { file: fileKey, gen });
+        if (fileKey && gen) recordCursorToken(convId, 'pendingCursorReads', { action: 'read', file: fileKey, gen });
       }
       emit(toPermission(out, raw.tool_input || {}));
     } else if (tool === 'write_file') {
@@ -214,13 +267,21 @@ try {
       const out = runGuard('guard-command.mjs', guardPayload);
       if (out.decision === 'allow') {
         const cmd = String(out.overwrite?.CommandLine ?? normalized.toolCall?.args?.CommandLine ?? '');
-        if (cmd) recordCursorToken(convId, 'pendingCursorShells', { cmd, gen });
+        if (cmd && gen) recordCursorToken(convId, 'pendingCursorShells', { action: 'shell', cmd, gen });
       }
       emit(toPermission(out, raw.tool_input || {}));
     } else if (tool === 'invoke_subagent') {
       const out = runGuard('guard-subagent.mjs', guardPayload);
       if (out.decision === 'allow') {
-        recordCursorToken(convId, 'pendingCursorSubagents', { gen });
+        if (out.overwrite?.Model !== undefined) {
+          lib.logDecision({ hook: 'cursor-runtime', action: 'model-rewrite-dropped', mode, event, model: String(out.overwrite.Model) });
+        }
+        if (gen) {
+          const typeName = String(normalized.toolCall?.args?.TypeName || 'self');
+          const task = String(normalized.toolCall?.args?.Prompt || '');
+          const rewrittenTask = typeof out.overwrite?.Prompt === 'string' ? out.overwrite.Prompt : '';
+          recordCursorToken(convId, 'pendingCursorSubagents', { action: 'subagent', typeName, task, rewrittenTask, gen });
+        }
       }
       emit(toPermission(out, raw.tool_input || {}));
     } else {
@@ -229,10 +290,15 @@ try {
   } else if (event === 'subagentStart') {
     const parentId = String(raw.parent_conversation_id || raw.conversation_id || 'unknown');
     const gen = String(raw.generation_id || '');
-    if (consumeCursorToken(parentId, 'pendingCursorSubagents', (item) => String(item.gen || '') === gen)) {
+    const typeName = /explore|research|plan/i.test(String(raw.subagent_type || '')) ? 'research' : 'self';
+    const task = String(raw.task || '');
+    if (consumeCursorToken(parentId, 'pendingCursorSubagents', gen, (item) =>
+      item.action === 'subagent' &&
+      (!item.typeName || item.typeName === typeName) &&
+      (!item.task || !task || item.task === task || item.rewrittenTask === task)
+    )) {
       emit({ permission: 'allow' });
     } else {
-      const typeName = /explore|research|plan/i.test(String(raw.subagent_type || '')) ? 'research' : 'self';
       const parentState = lib.readSession(parentId);
       const out = runGuard('guard-subagent.mjs', {
         ...raw,
@@ -242,7 +308,7 @@ try {
         lastUserInput: parentState.lastUserInput || '',
         toolCall: {
           name: 'invoke_subagent',
-          args: { TypeName: typeName, Model: String(raw.subagent_model || 'inherit'), Prompt: String(raw.task || '') },
+          args: { TypeName: typeName, Model: String(raw.subagent_model || 'inherit'), Prompt: task },
         },
       });
       if (out.decision === 'allow' && out.overwrite) {
@@ -250,9 +316,7 @@ try {
         // the contract is carried by .cursor/agents definitions instead.
         lib.logDecision({ hook: 'cursor-runtime', action: 'rewrite-dropped', mode, event });
       }
-      emit(out.decision === 'deny'
-        ? { permission: 'deny', user_message: String(out.reason || '') }
-        : { permission: 'allow' });
+      emit(out.decision === 'deny' ? denyPermission(out.reason) : { permission: 'allow' });
     }
   } else if (event === 'afterFileEdit') {
     const file = String(raw.file_path || '');
@@ -270,7 +334,11 @@ try {
   }
 } catch (error) {
   // Platform default is fail-open; a broken guard must not wedge the editor.
-  try { lib.logDecision({ hook: 'cursor-runtime', action: 'error', error: String(error && error.message || error).slice(0, 200) }); } catch { /* ignore */ }
-  const event = String(raw.hook_event_name || '');
-  emit(event === 'beforeSubmitPrompt' ? { continue: true } : PERMISSION_EVENTS.has(event) ? { permission: 'allow' } : {});
+  try {
+    if (lib.currentMode() !== 'off') {
+      lib.logDecision({ hook: 'cursor-runtime', action: 'error', error: String(error && error.message || error).slice(0, 200) });
+    }
+  } catch { /* ignore */ }
+  emit(failOpenResponse(inferEvent(raw)));
+  process.exit(0);
 }

@@ -39,6 +39,17 @@ function run(script, payload, env = ENV) {
   return out.stdout.trim() ? JSON.parse(out.stdout) : {};
 }
 
+function runRaw(script, inputText, env = ENV, args = []) {
+  const out = spawnSync(process.execPath, [path.join(ROOT, script), ...args], {
+    input: inputText,
+    encoding: 'utf8', timeout: 30000, windowsHide: true, env,
+  });
+  assert.ifError(out.error);
+  assert.equal(out.status, 0, `${script}: ${out.stderr}`);
+  assert.ok(out.stdout.trim(), `${script}: expected non-empty JSON stdout`);
+  return JSON.parse(out.stdout);
+}
+
 const base = (event, extra = {}) => ({
   hook_event_name: event,
   conversation_id: 'conv-cursor-1',
@@ -324,6 +335,220 @@ await test('Cursor subagent write is exempt from parent-unresolved deny', () => 
     tool_input: { file_path: path.join(WORKSPACE, 'worker-out.js') },
   }));
   assert.equal(out.permission, 'allow');
+});
+
+await test('null stdin, empty stdin, and invalid JSON fail open with valid JSON and exit 0', () => {
+  assert.deepEqual(runRaw('scripts/cursor-hook.mjs', 'null'), { permission: 'allow' });
+  assert.deepEqual(runRaw('scripts/cursor-hook.mjs', ''), { permission: 'allow' });
+  assert.deepEqual(runRaw('scripts/cursor-hook.mjs', '{not-json'), { permission: 'allow' });
+  assert.deepEqual(
+    runRaw('scripts/cursor-hook.mjs', '', ENV, ['--event', 'beforeSubmitPrompt']),
+    { continue: true },
+  );
+  assert.deepEqual(
+    runRaw('scripts/cursor-hook.mjs', 'null', { ...ENV, CURSOR_HOOK_EVENT: 'sessionStart' }),
+    {},
+  );
+});
+
+await test('preToolUse(Task) never injects model:"flash" into updated_input', () => {
+  const conv = 'conv-task-no-model';
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeSubmitPrompt', {
+    conversation_id: conv, prompt: 'implement the feature',
+  })).continue, true);
+
+  const withContractRewrite = run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv,
+    tool_name: 'Task',
+    tool_input: { subagent_type: 'generalPurpose', prompt: 'implement module B', model: 'claude-sonnet-4' },
+  }));
+  assert.equal(withContractRewrite.permission, 'allow');
+  assert.equal(withContractRewrite.updated_input?.model, 'claude-sonnet-4');
+  assert.ok(String(withContractRewrite.updated_input?.prompt || '').includes('[PRO-CONTRACT]'));
+
+  const alreadyContracted = run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv,
+    tool_name: 'Task',
+    tool_input: {
+      subagent_type: 'generalPurpose',
+      prompt: `[FLASH-WORKER] bounded task\n\n[PRO-CONTRACT] done\n[PRO-PARENT:${conv}]`,
+      model: 'claude-sonnet-4',
+    },
+  }));
+  assert.equal(alreadyContracted.permission, 'allow');
+  assert.equal(alreadyContracted.updated_input, undefined);
+});
+
+await test('deny responses from beforeReadFile and subagentStart include agent_message', () => {
+  const big = path.join(WORKSPACE, 'big.js');
+  const readDenied = run('scripts/cursor-hook.mjs', base('beforeReadFile', {
+    conversation_id: 'conv-deny-msg', file_path: big, content: '',
+  }));
+  assert.equal(readDenied.permission, 'deny');
+  assert.ok(readDenied.user_message);
+  assert.equal(readDenied.agent_message, readDenied.user_message);
+
+  const conv = 'conv-subagent-deny-msg';
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeSubmitPrompt', {
+    conversation_id: conv, prompt: 'implement the feature',
+  })).continue, true);
+  const subPayload = (i) => base('subagentStart', {
+    conversation_id: conv,
+    parent_conversation_id: conv,
+    subagent_id: 'sub-msg-' + i,
+    subagent_type: 'generalPurpose',
+    task: 'work ' + i,
+    subagent_model: 'inherit',
+  });
+  for (let i = 1; i <= 5; i += 1) {
+    assert.equal(run('scripts/cursor-hook.mjs', subPayload(i)).permission, 'allow');
+  }
+  const subDenied = run('scripts/cursor-hook.mjs', subPayload(6));
+  assert.equal(subDenied.permission, 'deny');
+  assert.ok(subDenied.user_message);
+  assert.equal(subDenied.agent_message, subDenied.user_message);
+});
+
+await test('missing generation_id never cross-consumes tokens and beforeReadFile binds to path', () => {
+  const convA = 'conv-missing-gen-a';
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeSubmitPrompt', {
+    conversation_id: convA, prompt: 'implement the feature',
+  })).continue, true);
+
+  // preToolUse without generation_id must not record or match subagentStart without generation_id
+  assert.equal(run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: convA,
+    generation_id: undefined,
+    tool_name: 'Task',
+    tool_input: { subagent_type: 'generalPurpose', prompt: 'bounded task B' },
+  })).permission, 'allow');
+  assert.equal((readSession(convA).pendingCursorSubagents || []).length, 0);
+  assert.equal(readSession(convA).currentBatchSpawns, 1);
+
+  assert.equal(run('scripts/cursor-hook.mjs', base('subagentStart', {
+    conversation_id: convA,
+    parent_conversation_id: convA,
+    generation_id: '',
+    subagent_id: 'sub-no-gen-1',
+    subagent_type: 'generalPurpose',
+    task: 'bounded task B',
+    subagent_model: 'inherit',
+  })).permission, 'allow');
+  assert.equal((readSession(convA).pendingCursorSubagents || []).length, 0);
+  assert.equal(readSession(convA).currentBatchSpawns, 2);
+
+  // Token recorded with gen-1 must not be consumed when generation_id is missing
+  const convB = 'conv-missing-gen-b';
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeSubmitPrompt', {
+    conversation_id: convB, prompt: '[SCALE=L] implement the feature',
+  })).continue, true);
+
+  assert.equal(run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: convB,
+    generation_id: 'gen-1',
+    tool_name: 'Task',
+    tool_input: { subagent_type: 'generalPurpose', prompt: 'bounded task A' },
+  })).permission, 'allow');
+  assert.equal(readSession(convB).pendingCursorSubagents.length, 1);
+
+  assert.equal(run('scripts/cursor-hook.mjs', base('subagentStart', {
+    conversation_id: convB,
+    parent_conversation_id: convB,
+    generation_id: '',
+    subagent_id: 'sub-no-gen-2',
+    subagent_type: 'generalPurpose',
+    task: 'bounded task A',
+    subagent_model: 'inherit',
+  })).permission, 'allow');
+  assert.equal(readSession(convB).pendingCursorSubagents.length, 1);
+
+  // Path binding & missing generation_id for beforeReadFile token consumption
+  const softA = path.join(WORKSPACE, 'soft-a.js');
+  const softB = path.join(WORKSPACE, 'soft-b.js');
+  assert.equal(run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: convB,
+    generation_id: 'gen-read-bind',
+    tool_name: 'Read',
+    tool_input: { file_path: softA },
+  })).permission, 'allow');
+  assert.equal(readSession(convB).pendingCursorReads.length, 1);
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeReadFile', {
+    conversation_id: convB,
+    generation_id: 'gen-read-bind',
+    file_path: softB,
+    content: '',
+  })).permission, 'allow');
+  assert.equal(readSession(convB).pendingCursorReads.length, 1);
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeReadFile', {
+    conversation_id: convB,
+    generation_id: '',
+    file_path: softA,
+    content: '',
+  })).permission, 'allow');
+  assert.equal(readSession(convB).pendingCursorReads.length, 1);
+});
+
+await test('off mode writes no decision logs and sessionStart skips subagent injection', () => {
+  const offHome = path.join(TMP, 'cursor-home-off');
+  fs.mkdirSync(offHome, { recursive: true });
+  const offEnv = { ...ENV, CURSOR_HOME: offHome, PRO_MODE: 'off' };
+  const logFile = path.join(offHome, 'plugin-data', 'pro-flash-orchestrator', 'decisions.jsonl');
+
+  assert.deepEqual(run('scripts/cursor-hook.mjs', base('sessionStart'), offEnv), {});
+  assert.deepEqual(run('scripts/cursor-hook.mjs', base('beforeSubmitPrompt', { prompt: 'hi' }), offEnv), { continue: true });
+  assert.deepEqual(run('scripts/cursor-hook.mjs', base('preToolUse', { tool_name: 'Write', tool_input: { file_path: 'mode.json' } }), offEnv), { permission: 'allow' });
+  assert.deepEqual(runRaw('scripts/cursor-hook.mjs', 'null', offEnv), { permission: 'allow' });
+  assert.equal(fs.existsSync(logFile), false);
+
+  const subSession = run('scripts/cursor-hook.mjs', base('sessionStart', {
+    conversation_id: 'conv-sub-session',
+    parent_conversation_id: 'conv-cursor-1',
+  }));
+  assert.deepEqual(subSession, {});
+});
+
+await test('standalone beforeReadFile logs slice-dropped when guard-read-file returns overwrite', () => {
+  const conv = 'conv-before-read-slice-drop';
+  const softA = path.join(WORKSPACE, 'soft-a.js');
+  const out = run('scripts/cursor-hook.mjs', base('beforeReadFile', {
+    conversation_id: conv,
+    file_path: softA,
+    content: '',
+  }));
+  assert.equal(out.permission, 'allow');
+  const logFile = path.join(CURSOR_HOME, 'plugin-data', 'pro-flash-orchestrator', 'decisions.jsonl');
+  const rows = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(rows.some((r) => r.hook === 'cursor-runtime' && r.action === 'slice-dropped'));
+});
+
+await test('preToolUse StrReplace and SearchReplace go through write guard', () => {
+  const conv = 'conv-cursor-replace-write';
+  assert.equal(run('scripts/cursor-hook.mjs', base('beforeSubmitPrompt', {
+    conversation_id: conv, prompt: 'implement the feature',
+  })).continue, true);
+
+  const f1 = path.join(WORKSPACE, 'sr-1.js');
+  const f2 = path.join(WORKSPACE, 'sr-2.js');
+  const f3 = path.join(WORKSPACE, 'sr-3.js');
+  assert.equal(run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv,
+    tool_name: 'StrReplace',
+    tool_input: { file_path: f1, old_string: 'a', new_string: 'b' },
+  })).permission, 'allow');
+  assert.equal(readSession(conv).writesSinceDispatch.length, 1);
+
+  assert.equal(run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv,
+    tool_name: 'SearchReplace',
+    tool_input: { file_path: f2, old_string: 'a', new_string: 'b' },
+  })).permission, 'allow');
+  assert.equal(readSession(conv).writesSinceDispatch.length, 2);
+
+  assert.equal(run('scripts/cursor-hook.mjs', base('preToolUse', {
+    conversation_id: conv,
+    tool_name: 'StrReplace',
+    tool_input: { file_path: f3, old_string: 'a', new_string: 'b' },
+  })).permission, 'deny');
 });
 
 /* ------------------------------------------------------------ uninstall */

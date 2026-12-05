@@ -30,6 +30,7 @@
     "claude": ["hooks/claude-settings-hooks.json"],
     "codex": ["hooks/codex-hooks.json"],
     "cursor": [
+      "runtime-files.json",
       "scripts/cursor-hook.mjs",
       "hooks/cursor-hooks.json",
       "adapters/cursor/README.md",

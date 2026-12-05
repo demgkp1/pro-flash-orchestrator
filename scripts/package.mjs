@@ -17,6 +17,10 @@ import { codexMarketplaceFiles } from './codex-maintenance.mjs';
 const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.dirname(SCRIPTS_DIR);
 const PREFIX = 'pro-flash-orchestrator/';
+const SKILL_PACK_FILES = [
+  { from: 'skill-pack/SKILL.md', to: 'SKILL.md' },
+  { from: 'skill-pack/README.md', to: 'README.md' },
+];
 
 function parseArgs(argv) {
   const opts = {
@@ -42,7 +46,7 @@ function parseArgs(argv) {
       opts.worktree = true;
     } else if (arg === '--platform') {
       opts.platform=String(argv[++i] || '');
-      if(!['antigravity','codex','cursor','all'].includes(opts.platform))throw new Error('Unsupported package platform');
+      if(!['antigravity','codex','cursor','skill-pack','all'].includes(opts.platform))throw new Error('Unsupported package platform');
     } else if (arg === '--runtime') {
       opts.runtime = true;
     } else if (arg === '--source') {
@@ -141,7 +145,8 @@ export function verifyZipLayout(zipPath, allowedFiles = null, options = {}) {
 
 function packageFromWorktree(outFile, runtimeOptions = null) {
   const codexFiles=runtimeOptions?.platform === 'codex' ? codexMarketplaceFiles(runtimeOptions) : null;
-  const relFiles = codexFiles || (runtimeOptions
+  const skillPackFiles=runtimeOptions?.platform === 'skill-pack' ? SKILL_PACK_FILES : null;
+  const relFiles = codexFiles || skillPackFiles || (runtimeOptions
     ? runtimeEntries({...runtimeOptions,platform:runtimeOptions.platform || 'all'})
     : execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: ROOT_DIR })
       .toString('utf8')
@@ -193,12 +198,13 @@ function packageFromWorktree(outFile, runtimeOptions = null) {
 }
 
 export function createReleaseZip(opts) {
+  const isRuntime = Boolean(opts.runtime || opts.platform === 'skill-pack');
   const tag = resolveTag(opts.tag, opts);
-  const outFile = opts.outFile || path.join(opts.outDir, 'pro-flash-orchestrator'+(opts.runtime&&opts.platform&&opts.platform!=='all'?'-'+opts.platform:'')+'-'+tag+'.zip');
+  const outFile = opts.outFile || path.join(opts.outDir, 'pro-flash-orchestrator'+(isRuntime&&opts.platform&&opts.platform!=='all'?'-'+opts.platform:'')+'-'+tag+'.zip');
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   if (fs.existsSync(outFile)) fs.unlinkSync(outFile);
 
-  if (opts.runtime) {
+  if (isRuntime) {
     packageFromWorktree(outFile, { worktree: Boolean(opts.worktree), ref: opts.ref || 'HEAD',platform:opts.platform || 'all' });
   } else if (opts.worktree) {
     packageFromWorktree(outFile);
@@ -211,10 +217,16 @@ export function createReleaseZip(opts) {
   }
 
   const source={worktree:Boolean(opts.worktree),ref:opts.ref || 'HEAD',platform:opts.platform || 'all'};
-  const codex=opts.runtime&&opts.platform==='codex';
+  const codex=isRuntime&&opts.platform==='codex';
+  const skillPack=isRuntime&&opts.platform==='skill-pack';
   const root=codex?'pro-flash-orchestrator-codex/':PREFIX;
-  const allowed=opts.runtime ? (codex?codexMarketplaceFiles(source):runtimeEntries(source)).map(file=>file.to):null;
-  const entries=verifyZipLayout(outFile,allowed,codex?{prefix:root,required:['.agents/plugins/marketplace.json','plugins/pro-flash-orchestrator/plugin.json','plugins/pro-flash-orchestrator/hooks/hooks.json','plugins/pro-flash-orchestrator/scripts/lib.mjs']}:{});
+  const allowed=isRuntime ? (codex?codexMarketplaceFiles(source):skillPack?SKILL_PACK_FILES:runtimeEntries(source)).map(file=>file.to):null;
+  const verifyOpts = codex
+    ? {prefix:root,required:['.agents/plugins/marketplace.json','plugins/pro-flash-orchestrator/plugin.json','plugins/pro-flash-orchestrator/hooks/hooks.json','plugins/pro-flash-orchestrator/scripts/lib.mjs']}
+    : skillPack
+      ? {prefix:root,required:['SKILL.md','README.md']}
+      : {};
+  const entries=verifyZipLayout(outFile,allowed,verifyOpts);
   return { tag, outFile, entryCount: entries.length, root };
 }
 

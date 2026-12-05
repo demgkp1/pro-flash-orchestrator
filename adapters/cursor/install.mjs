@@ -20,21 +20,174 @@ export function cursorHome() {
   return process.env.CURSOR_HOME || path.join(os.homedir(), '.cursor');
 }
 
-function readJsonSafe(file) {
+function assertNotSymlink(targetPath) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch { return {}; }
+    if (fs.lstatSync(targetPath).isSymbolicLink()) {
+      throw new Error(`Refusing to operate on symbolic link: ${targetPath}`);
+    }
+  } catch (error) {
+    if (error && error.code !== 'ENOENT') throw error;
+  }
+}
+
+function checkParents(target, file) {
+  let current = target;
+  for (const part of ['', ...file.split('/')]) {
+    if (part) current = path.join(current, part);
+    assertNotSymlink(current);
+  }
+}
+
+function validateRuntimePath(value) {
+  if (typeof value !== 'string' || !value || path.isAbsolute(value) || /^[A-Za-z]:/.test(value)) {
+    throw new Error(`Invalid runtime path: ${value}`);
+  }
+  const parts = value.split(/[\\/]/);
+  if (parts.some((part) => !part || part === '.' || part === '..' ||
+      ['.git', '.state', '.maintenance'].includes(part.toLowerCase()))) {
+    throw new Error(`Protected or escaping runtime path: ${value}`);
+  }
+  return parts.join('/');
+}
+
+function sameFileContent(existing, next) {
+  if (existing.equals(next)) return true;
+  if (existing.includes(0) || next.includes(0)) return false;
+  return existing.toString('utf8').replace(/\r\n/g, '\n') === next.toString('utf8').replace(/\r\n/g, '\n');
+}
+
+function readPluginName() {
+  return JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8')).name;
+}
+
+function assertSafeInstallDir(installDir, sourceDir, pluginName) {
+  if (path.basename(installDir).toLowerCase() !== pluginName.toLowerCase()) {
+    throw new Error(`Target directory must be named ${pluginName}`);
+  }
+  const rel = path.relative(sourceDir, installDir);
+  const reverse = path.relative(installDir, sourceDir);
+  if ((!rel.startsWith('..') && !path.isAbsolute(rel)) ||
+      (!reverse.startsWith('..') && !path.isAbsolute(reverse))) {
+    throw new Error('The install and maintenance directories must be separate');
+  }
+  assertNotSymlink(installDir);
+  if (fs.existsSync(path.join(installDir, '.git'))) {
+    throw new Error('Target is a Git checkout; relocate the complete checkout before deploying runtime files');
+  }
+}
+
+function cursorRuntimeEntries() {
+  const spec = JSON.parse(fs.readFileSync(path.join(ROOT, 'runtime-files.json'), 'utf8'));
+  if (!Array.isArray(spec.files) || !Array.isArray(spec.adapters?.cursor)) {
+    throw new Error('Invalid runtime manifest for cursor');
+  }
+  const targets = new Set();
+  return [...spec.files, ...spec.adapters.cursor].map((file) => {
+    const from = validateRuntimePath(typeof file === 'string' ? file : file.from);
+    const to = validateRuntimePath(typeof file === 'string' ? file : file.to);
+    if (targets.has(to)) throw new Error(`Duplicate runtime target: ${to}`);
+    targets.add(to);
+    return { from, to };
+  });
+}
+
+function readRuntimeSource(entry, sourceDir, installDir) {
+  const fromPath = path.join(ROOT, entry.from);
+  if (fs.existsSync(fromPath)) {
+    const content = fs.readFileSync(fromPath);
+    if (entry.from === 'docs/INSTALL.md') {
+      return Buffer.from(content.toString('utf8')
+        .replaceAll('{{MAINTENANCE_DIR}}', sourceDir.replace(/\\/g, '/'))
+        .replaceAll('{{INSTALL_DIR}}', installDir.replace(/\\/g, '/')));
+    }
+    return content;
+  }
+  const toPath = path.join(ROOT, entry.to);
+  if (entry.from !== entry.to && fs.existsSync(toPath)) {
+    return fs.readFileSync(toPath);
+  }
+  throw new Error(`Missing runtime source file: ${entry.from}`);
+}
+
+function installCursorRuntime(target, { dryRun = false } = {}) {
+  const installDir = path.resolve(target);
+  const sourceDir = path.resolve(ROOT);
+  const name = readPluginName();
+  assertSafeInstallDir(installDir, sourceDir, name);
+  const targetManifest = path.join(installDir, 'plugin.json');
+  if (fs.existsSync(targetManifest) && JSON.parse(fs.readFileSync(targetManifest, 'utf8')).name !== name) {
+    throw new Error('Target contains a different plugin');
+  }
+  const prepared = cursorRuntimeEntries().map((entry) => {
+    checkParents(installDir, entry.to);
+    const content = readRuntimeSource(entry, sourceDir, installDir);
+    return { ...entry, content, target: path.join(installDir, entry.to) };
+  });
+  let changed = 0;
+  for (const file of prepared) {
+    if (fs.existsSync(file.target) && sameFileContent(fs.readFileSync(file.target), file.content)) continue;
+    changed += 1;
+    if (dryRun) continue;
+    fs.mkdirSync(path.dirname(file.target), { recursive: true });
+    const temporary = `${file.target}.${process.pid}.${Math.random().toString(36).slice(2)}.install-tmp`;
+    try {
+      fs.writeFileSync(temporary, file.content, { flag: 'wx' });
+      fs.renameSync(temporary, file.target);
+    } finally {
+      if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
+    }
+  }
+  return {
+    source: sourceDir,
+    target: installDir,
+    platform: 'cursor',
+    files: prepared.length,
+    bytes: prepared.reduce((total, file) => total + file.content.length, 0),
+    changed,
+    dryRun,
+  };
+}
+
+function readExistingHooksJson(file) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { exists: false, data: {} };
+    throw error;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Invalid JSON in ${file}: ${error.message}. Refusing to overwrite existing hooks configuration.`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid hooks.json structure in ${file}: expected a JSON object.`);
+  }
+  return { exists: true, data: parsed };
 }
 
 function hookEntries(installDir) {
   const template = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'cursor-hooks.json'), 'utf8'));
-  const rendered = JSON.stringify(template).replaceAll('<plugin_dir>', installDir.replace(/\\/g, '/'));
-  return JSON.parse(rendered).hooks;
+  const normalizedDir = installDir.replace(/\\/g, '/');
+  const rendered = {};
+  for (const [event, entries] of Object.entries(template.hooks || {})) {
+    rendered[event] = (Array.isArray(entries) ? entries : []).map((entry) => (
+      entry && typeof entry.command === 'string'
+        ? { ...entry, command: entry.command.replaceAll('<plugin_dir>', normalizedDir) }
+        : entry
+    ));
+  }
+  return rendered;
 }
 
 function isOurs(entry) {
-  return entry && typeof entry.command === 'string' && entry.command.includes(HOOK_MARKER);
+  return Boolean(
+    entry &&
+    typeof entry.command === 'string' &&
+    entry.command.replace(/\\/g, '/').toLowerCase().includes(HOOK_MARKER)
+  );
 }
 
 export function mergeHooks(existing, installDir) {
@@ -70,20 +223,47 @@ export async function installCursor({ target, dryRun = false, uninstall = false 
     .map((name) => ({ from: path.join(ADAPTER_DIR, 'agents', name), to: path.join(home, 'agents', name) }));
 
   if (uninstall) {
-    const next = stripHooks(readJsonSafe(hooksFile));
+    assertSafeInstallDir(installDir, path.resolve(ROOT), readPluginName());
+    const hooksState = readExistingHooksJson(hooksFile);
+    if (hooksState.exists) {
+      assertNotSymlink(home);
+      assertNotSymlink(hooksFile);
+    }
     if (!dryRun) {
-      fs.mkdirSync(home, { recursive: true });
-      fs.writeFileSync(hooksFile, JSON.stringify(next, null, 2) + '\n');
+      if (hooksState.exists) {
+        const next = stripHooks(hooksState.data);
+        fs.writeFileSync(hooksFile, JSON.stringify(next, null, 2) + '\n');
+      }
       for (const file of [rulesTarget, ...agentFiles.map((f) => f.to)]) {
         try { fs.unlinkSync(file); } catch { /* already gone */ }
       }
+      if (fs.existsSync(installDir)) {
+        fs.rmSync(installDir, { recursive: true, force: true });
+      }
     }
-    return { platform: 'cursor', action: 'uninstall', hooksFile, installDir, dryRun };
+    return {
+      platform: 'cursor',
+      action: 'uninstall',
+      hooksFile,
+      hooksUpdated: hooksState.exists,
+      installDir,
+      dryRun,
+    };
   }
 
-  const { installRuntime } = await import('../../scripts/install.mjs');
-  const runtime = installRuntime(installDir, { platform: 'cursor', dryRun });
-  const merged = mergeHooks(readJsonSafe(hooksFile), installDir);
+  const runtime = installCursorRuntime(installDir, { dryRun });
+  const hooksState = readExistingHooksJson(hooksFile);
+  const merged = mergeHooks(hooksState.data, installDir);
+
+  assertNotSymlink(home);
+  assertNotSymlink(hooksFile);
+  assertNotSymlink(path.dirname(rulesTarget));
+  assertNotSymlink(rulesTarget);
+  for (const file of agentFiles) {
+    assertNotSymlink(path.dirname(file.to));
+    assertNotSymlink(file.to);
+  }
+
   if (!dryRun) {
     fs.mkdirSync(home, { recursive: true });
     fs.writeFileSync(hooksFile, JSON.stringify(merged, null, 2) + '\n');
