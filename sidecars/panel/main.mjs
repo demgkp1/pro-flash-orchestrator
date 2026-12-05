@@ -9,7 +9,9 @@ import {
   INVOCABLE_SUBAGENT_MODELS,
   PLUGIN_VERSION,
   TASK_TIER_CHOICES,
+  TIER_ORDER,
   UPDATE_CHECK_FILE,
+  currentMode,
   panelModelOverrides,
   readPanelSettings,
   readTaskTierSetting,
@@ -101,6 +103,16 @@ async function readUpdateCheckInfo(preview) {
     latestVersion: typeof data?.latestVersion === 'string' && data.latestVersion.trim() ? data.latestVersion.trim() : null,
     releaseUrl: typeof data?.releaseUrl === 'string' && data.releaseUrl.trim() ? data.releaseUrl.trim() : null,
     checkedAt,
+  };
+}
+
+function readGuardInfo(preview) {
+  if (preview) return { mode: 'enforce', lite: false, taskTierOverride: null };
+  const rawEnvTier = String(process.env.PRO_TASK_TIER || '').trim().toUpperCase();
+  return {
+    mode: currentMode(),
+    lite: process.env.PRO_NATIVE_ORCHESTRATOR === '1',
+    taskTierOverride: TIER_ORDER.includes(rawEnvTier) ? rawEnvTier : null,
   };
 }
 
@@ -204,7 +216,7 @@ function panelHandler({ preview, uiToken, actions }) {
           model: panelSettings.model,
           taskTier: taskTierSetting?.tier ?? 'auto',
         };
-        json(res, 200, { version: install.version || PLUGIN_VERSION, settings, overrides, install, runtime, updateCheck, csrfToken });
+        json(res, 200, { version: install.version || PLUGIN_VERSION, settings, overrides, install, runtime, guard: readGuardInfo(preview), updateCheck, csrfToken });
         return;
       }
       // Older hosts may omit the UI token. Keep the caller checks above and

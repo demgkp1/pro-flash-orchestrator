@@ -78,7 +78,7 @@ test('desktop GET shows local state without running an update; assets are an exp
   assert.equal(first.status, 200);
   assert.equal(first.headers.get('access-control-allow-origin'), null);
   assert.equal(first.headers.get('cache-control'), 'no-store');
-  const { csrfToken, runtime, updateCheck, ...data } = await first.json();
+  const { csrfToken, runtime, guard, updateCheck, ...data } = await first.json();
   assert.match(csrfToken, /^[\w-]{40,}$/);
   assert.notEqual(csrfToken, uiToken);
   assert.deepEqual(data, { version: '1.0.0', settings: defaults, overrides, install });
@@ -87,11 +87,15 @@ test('desktop GET shows local state without running an update; assets are an exp
   assert.ok(runtime.hasHydrogen === null || typeof runtime.hasHydrogen === 'boolean');
   assert.ok(runtime.capabilitySource === null || typeof runtime.capabilitySource === 'string');
   assert.ok(runtime.hydrogenId === null || typeof runtime.hydrogenId === 'string');
+  assert.deepEqual(Object.keys(guard).sort(), ['lite', 'mode', 'taskTierOverride']);
+  assert.ok(['enforce', 'shadow', 'off'].includes(guard.mode));
+  assert.equal(typeof guard.lite, 'boolean');
+  assert.ok(guard.taskTierOverride === null || ['S', 'M', 'L', 'XL'].includes(guard.taskTierOverride));
   assert.deepEqual(Object.keys(updateCheck).sort(), ['checkedAt', 'latestVersion', 'releaseUrl']);
   assert.ok(updateCheck.latestVersion === null || typeof updateCheck.latestVersion === 'string');
   assert.ok(updateCheck.releaseUrl === null || typeof updateCheck.releaseUrl === 'string');
   assert.ok(updateCheck.checkedAt === null || typeof updateCheck.checkedAt === 'string');
-  assert.deepEqual(await (await get('/api/state?token=ignored-on-GET')).json(), { ...data, runtime, updateCheck, csrfToken });
+  assert.deepEqual(await (await get('/api/state?token=ignored-on-GET')).json(), { ...data, runtime, guard, updateCheck, csrfToken });
   for (const [path, type] of [['/?token=test&conversationId=synthetic', 'text/html'], ['/app.js?v=1', 'application/javascript'], ['/style.css', 'text/css']]) {
     const r = await get(path);
     assert.equal(r.status, 200, path);
@@ -297,10 +301,11 @@ test('only one update enters at a time, errors release the lock and the updater 
 test('browser preview persists only until close, serves no host bridge and never invokes either mutating action', async t => {
   const { calls, get, base } = await fixture(t, { preview: true, token: '' });
   assert.equal(await (await get('/preload.js')).text(), '');
-  const { csrfToken, install: info, settings, runtime, updateCheck } = await (await get('/api/state')).json();
+  const { csrfToken, install: info, settings, runtime, guard, updateCheck } = await (await get('/api/state')).json();
   assert.equal(info.canUpdate, false);
   assert.equal(info.reasonCode, 'PREVIEW_MODE');
   assert.deepEqual(runtime, { hasHydrogen: true, capabilitySource: 'preview', hydrogenId: null });
+  assert.deepEqual(guard, { mode: 'enforce', lite: false, taskTierOverride: null });
   assert.deepEqual(updateCheck, { latestVersion: null, releaseUrl: null, checkedAt: null });
   assert.deepEqual(settings, defaults);
   const next = { model: 'pro', taskTier: 'L' };
@@ -426,6 +431,9 @@ test('native /api/state exposes runtime capabilities, updateCheck metadata and s
     ANTIGRAVITY_CSRF_TOKEN: 'synthetic-ls-token', ANTIGRAVITY_SIDECAR_UI_TOKEN: uiToken,
     ANTIGRAVITY_SIDECAR_WEB_PORT: String(port),
     PRO_HYDROGEN_ID: 'inherit',
+    PRO_MODE: 'shadow',
+    PRO_NATIVE_ORCHESTRATOR: '1',
+    PRO_TASK_TIER: 'l',
   } });
   const closed = once(child, 'close');
   t.after(async () => { child.kill('SIGKILL'); await closed; });
@@ -437,6 +445,7 @@ test('native /api/state exposes runtime capabilities, updateCheck metadata and s
   const url = `http://127.0.0.1:${port}`;
   const first = await (await fetch(`${url}/api/state`)).json();
   assert.deepEqual(first.runtime, { hasHydrogen: true, capabilitySource: 'cli', hydrogenId: 'inherit' });
+  assert.deepEqual(first.guard, { mode: 'shadow', lite: true, taskTierOverride: 'L' });
   assert.deepEqual(first.updateCheck, {
     latestVersion: '0.9.0',
     releaseUrl: 'https://github.com/demgkp1/pro-flash-orchestrator/releases/tag/v0.9.0',

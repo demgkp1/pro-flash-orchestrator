@@ -3,13 +3,7 @@
 
   const I18n = window.PanelI18n;
   const $ = id => document.getElementById(id);
-  const MODEL_EFFORT_KEYS = {
-    auto: 'effort.auto',
-    flash_lite: 'effort.flash_lite',
-    flash: 'effort.flash',
-    pro: 'effort.pro',
-    inherit: 'effort.inherit',
-  };
+  const MODELS = ['auto', 'flash_lite', 'flash', 'pro', 'inherit'];
   const TASK_TIERS = ['auto', 'S', 'M', 'L', 'XL'];
   const INSTALL_KIND_KEYS = {
     global: 'installKind.global',
@@ -17,6 +11,24 @@
     custom: 'installKind.custom',
     git: 'installKind.git',
     unsupported: 'installKind.unsupported',
+  };
+  const MODEL_DESC_KEYS = {
+    flash_lite: 'model.desc.flash_lite',
+    flash: 'model.desc.flash',
+    pro: 'model.desc.pro',
+    inherit: 'model.desc.inherit',
+  };
+  const EFFECTIVE_MODEL_KEYS = {
+    flash_lite: 'effective.modelLite',
+    flash: 'effective.modelFlash',
+    pro: 'effective.modelPro',
+    inherit: 'effective.modelInherit',
+  };
+  const TIER_DESC_KEYS = {
+    S: 'taskTier.desc.S',
+    M: 'taskTier.desc.M',
+    L: 'taskTier.desc.L',
+    XL: 'taskTier.desc.XL',
   };
 
   const standalone = typeof window.sidecar?.fetch !== 'function';
@@ -28,15 +40,83 @@
   let busy = 'load';
   let release = null;
   let loadError = null;
-  let settingsStatus = { key: 'feedback.default', tone: '' };
+  let settingsStatus = null; // { key, tone, error? } | null
+  let copyTimer = null;
+  let copiedPath = false;
 
   const t = (key, vars) => I18n.t(lang, key, vars);
   const text = value => typeof value === 'string' && value.trim() !== '';
-  const isModel = model => typeof model === 'string' && Object.hasOwn(MODEL_EFFORT_KEYS, model);
+  const isModel = model => typeof model === 'string' && MODELS.includes(model);
   const isTaskTier = tier => typeof tier === 'string' && TASK_TIERS.includes(tier);
   const isOverride = model => model === null || (model !== 'auto' && isModel(model));
   const versionLabel = version => /^v/i.test(version) ? version : `v${version}`;
   const normalizeVersion = version => text(version) ? version.trim().replace(/^v/i, '') : '';
+
+  const modelRadios = () => [...document.querySelectorAll('input[name="model"]')];
+  const tierRadios = () => [...document.querySelectorAll('input[name="taskTier"]')];
+  const thumbRafs = new WeakMap();
+
+  function syncSegmentedThumb(group) {
+    if (!group) return;
+    const pendingRaf = thumbRafs.get(group);
+    if (pendingRaf) {
+      cancelAnimationFrame(pendingRaf);
+      thumbRafs.delete(group);
+    }
+
+    const radios = [...group.querySelectorAll('input[type="radio"]')];
+    const isDisabled = radios.length > 0 && radios.every(r => r.disabled);
+    group.classList.toggle('is-disabled', isDisabled);
+
+    const checked = radios.find(r => r.checked);
+    const activeOption = checked?.closest('.seg-option');
+    if (!checked || !activeOption) {
+      group.classList.remove('has-thumb', 'thumb-animate');
+      delete group.dataset.thumbValue;
+      return;
+    }
+
+    const options = [...group.querySelectorAll('.seg-option')];
+    const firstTop = options[0]?.offsetTop ?? 0;
+    const wrapped = options.some(opt => Math.abs(opt.offsetTop - firstTop) > 2);
+    if (wrapped || activeOption.offsetWidth <= 0) {
+      group.classList.remove('has-thumb', 'thumb-animate');
+      delete group.dataset.thumbValue;
+      return;
+    }
+
+    const wasVisible = group.classList.contains('has-thumb');
+    const prevValue = group.dataset.thumbValue;
+    const nextValue = checked.value;
+    const shouldAnimate = wasVisible && prevValue !== undefined && prevValue !== nextValue;
+
+    if (!shouldAnimate) {
+      group.classList.remove('thumb-animate');
+    }
+
+    group.style.setProperty('--thumb-x', `${activeOption.offsetLeft}px`);
+    group.style.setProperty('--thumb-w', `${activeOption.offsetWidth}px`);
+    group.style.setProperty('--thumb-y', `${activeOption.offsetTop}px`);
+    group.style.setProperty('--thumb-h', `${activeOption.offsetHeight}px`);
+    group.classList.add('has-thumb');
+    group.dataset.thumbValue = nextValue;
+
+    if (!shouldAnimate) {
+      void group.offsetWidth;
+      const raf = requestAnimationFrame(() => {
+        thumbRafs.delete(group);
+        if (group.classList.contains('has-thumb')) {
+          group.classList.add('thumb-animate');
+        }
+      });
+      thumbRafs.set(group, raf);
+    }
+  }
+
+  function syncAllThumbs() {
+    syncSegmentedThumb($('model'));
+    syncSegmentedThumb($('task-tier'));
+  }
 
   function valid(flag) {
     if (!flag) {
@@ -98,25 +178,123 @@
     el.dataset.tone = tone;
   }
 
-  const isDirty = () => !!state && !!draft && (draft.model !== state.settings.model || draft.taskTier !== state.settings.taskTier);
+  function middleTruncatePath(fullPath, maxChars = 44) {
+    if (!text(fullPath)) return '';
+    const trimmed = fullPath.trim();
+    if (trimmed.length <= maxChars) return trimmed;
+    const sep = trimmed.includes('\\') ? '\\' : '/';
+    const parts = trimmed.split(/[\\/]/).filter(Boolean);
+    if (parts.length >= 4) {
+      const prefix = /^[A-Za-z]:/.test(parts[0]) ? `${parts[0]}${sep}` : (trimmed.startsWith(sep) ? sep : `${parts[0]}${sep}`);
+      const tail = parts.slice(-2).join(sep);
+      const candidate = `${prefix}…${sep}${tail}`;
+      if (candidate.length <= maxChars + 8) return candidate;
+    }
+    const keepStart = Math.max(8, Math.floor((maxChars - 1) * 0.4));
+    const keepEnd = Math.max(10, maxChars - 1 - keepStart);
+    return `${trimmed.slice(0, keepStart)}…${trimmed.slice(-keepEnd)}`;
+  }
+
+  const dirtyCount = () => {
+    if (!state || !draft) return 0;
+    return Number(draft.model !== state.settings.model) + Number(draft.taskTier !== state.settings.taskTier);
+  };
+  const isDirty = () => dirtyCount() > 0;
   const editable = () => !!state && !busy && release?.status !== 'updated';
 
-  function renderAutoRouteHint() {
-    const el = $('auto-route-hint');
-    const show = !!state && draft?.model === 'auto';
-    el.hidden = !show;
-    if (!show) return;
-    const rt = state.runtime || {};
-    const source = text(rt.capabilitySource) ? t('autoRoute.source', { source: rt.capabilitySource }) : '';
-    if (text(rt.hydrogenId)) {
-      write('auto-route-hint', t('autoRoute.withHydrogenId', { id: rt.hydrogenId }), 'ok');
-    } else if (rt.hasHydrogen === true) {
-      write('auto-route-hint', t('autoRoute.hasHydrogen', { source }), 'ok');
-    } else if (rt.hasHydrogen === false) {
-      write('auto-route-hint', t('autoRoute.noHydrogen', { source }), 'warn');
-    } else {
-      write('auto-route-hint', t('autoRoute.unknown'), '');
+  function formatOverrideList() {
+    if (!state) return '';
+    const { research, self } = state.overrides;
+    const items = [
+      research && t('override.roleResearch', { model: research }),
+      self && t('override.roleSelf', { model: self }),
+    ].filter(Boolean);
+    return items.join(lang === 'zh-CN' ? '、' : ', ');
+  }
+
+  function renderEffectiveStatus() {
+    if (!state) {
+      write('effective-worker', t(loadError ? 'effective.disconnected' : 'effective.pending'));
+      write('effective-policy', '');
+      return;
     }
+
+    const rt = state.runtime || {};
+    const guard = state.guard || {};
+    const overrideItems = formatOverrideList();
+
+    let workerLine;
+    if (guard.lite) {
+      workerLine = t('effective.nativeLite');
+    } else if (overrideItems) {
+      workerLine = t('effective.envOverride', { items: overrideItems });
+    } else if (state.settings.model !== 'auto') {
+      workerLine = t(EFFECTIVE_MODEL_KEYS[state.settings.model]);
+    } else if (text(rt.hydrogenId)) {
+      workerLine = t('effective.hydrogenId', { id: rt.hydrogenId });
+    } else if (rt.hasHydrogen === true) {
+      const worker = t('effective.hydrogenWorker');
+      workerLine = text(rt.capabilitySource) ? t('effective.withSource', { worker, source: rt.capabilitySource }) : worker;
+    } else if (rt.hasHydrogen === false) {
+      const worker = t('effective.flashFallback');
+      workerLine = text(rt.capabilitySource) ? t('effective.withSource', { worker, source: rt.capabilitySource }) : worker;
+    } else {
+      workerLine = t('effective.autoPending');
+    }
+    write('effective-worker', workerLine);
+
+    const envTier = text(guard.taskTierOverride) ? guard.taskTierOverride : null;
+    const tierPart = envTier
+      ? t('effective.tierEnv', { tier: envTier })
+      : state.settings.taskTier === 'auto'
+        ? t('effective.tierAuto', { tier: 'M' })
+        : t('effective.tierFixed', { tier: state.settings.taskTier });
+
+    let guardKey = 'effective.guardNormal';
+    if (guard.mode === 'off') guardKey = 'effective.guardOff';
+    else if (guard.mode === 'shadow') guardKey = 'effective.guardShadow';
+    else if (guard.lite) guardKey = 'effective.guardLite';
+
+    write('effective-policy', t('effective.policyLine', { tierPart, guardPart: t(guardKey) }));
+  }
+
+  function renderModelDesc() {
+    if (!state || !draft) {
+      write('model-desc', t('effort.pending'));
+      return;
+    }
+    if (draft.model !== 'auto') {
+      write('model-desc', t(MODEL_DESC_KEYS[draft.model]));
+      return;
+    }
+    const rt = state.runtime || {};
+    const source = text(rt.capabilitySource) ? t('model.desc.source', { source: rt.capabilitySource }) : '';
+    if (text(rt.hydrogenId)) {
+      write('model-desc', t('model.desc.autoHydrogenId', { id: rt.hydrogenId }));
+    } else if (rt.hasHydrogen === true) {
+      write('model-desc', t('model.desc.autoHydrogen', { source }));
+    } else if (rt.hasHydrogen === false) {
+      write('model-desc', t('model.desc.autoFlash', { source }));
+    } else {
+      write('model-desc', t('model.desc.autoUnknown'));
+    }
+  }
+
+  function renderTaskTierDesc() {
+    if (!state || !draft) {
+      write('task-tier-desc', t('taskTier.desc.pending'));
+      return;
+    }
+    const envTier = text(state.guard?.taskTierOverride) ? state.guard.taskTierOverride : null;
+    if (draft.taskTier === 'auto') {
+      if (envTier && TIER_DESC_KEYS[envTier]) {
+        write('task-tier-desc', t('taskTier.desc.autoEnv', { tier: envTier, quota: t(TIER_DESC_KEYS[envTier]) }));
+      } else {
+        write('task-tier-desc', t('taskTier.desc.auto'));
+      }
+      return;
+    }
+    write('task-tier-desc', t(TIER_DESC_KEYS[draft.taskTier]));
   }
 
   function renderOverrides() {
@@ -124,15 +302,12 @@
       $('override-badge').hidden = $('override-note').hidden = $('override-banner').hidden = true;
       return;
     }
-    const { research, self } = state.overrides;
-    const overrides = [
-      research && t('override.roleResearch', { model: research }),
-      self && t('override.roleSelf', { model: self }),
-    ].filter(Boolean);
-    const hasOverrides = overrides.length > 0;
-    $('override-badge').hidden = $('override-note').hidden = $('override-banner').hidden = !hasOverrides;
-    if (hasOverrides) {
-      const items = overrides.join(lang === 'zh-CN' ? '、' : ', ');
+    const items = formatOverrideList();
+    const hasModelOverrides = items.length > 0;
+    const hasTierOverride = text(state.guard?.taskTierOverride);
+    $('override-badge').hidden = !(hasModelOverrides || hasTierOverride || state.guard?.lite);
+    $('override-note').hidden = $('override-banner').hidden = !hasModelOverrides;
+    if (hasModelOverrides) {
       write('override-banner', t('override.banner', { items }));
       write('override-note', t('override.note', { items }));
     }
@@ -144,9 +319,10 @@
       write('panel-version', t('version.pending'));
       $('panel-version').setAttribute('aria-label', t('version.ariaPending'));
       write('install-kind', t(hasError ? 'installKind.unknown' : 'installKind.detecting'));
-      write('install-version', t(hasError ? 'install.versionNotRead' : 'install.versionPending'));
       write('install-target', t(hasError ? 'install.targetDisconnected' : 'install.targetDetecting'));
-      $('latest-version-row').hidden = true;
+      $('install-target').removeAttribute('title');
+      $('copy-path').disabled = true;
+      $('latest-release-link').hidden = true;
       return;
     }
 
@@ -154,21 +330,26 @@
     write('panel-version', panelVer);
     $('panel-version').setAttribute('aria-label', t('version.ariaLabel', { version: panelVer }));
     write('install-kind', t(INSTALL_KIND_KEYS[state.install.kind]));
-    write('install-target', text(state.install.target) ? state.install.target : t('install.targetUnknown'));
-    write('install-version', text(state.install.version) ? versionLabel(state.install.version) : t('install.versionUnknown'));
+
+    const rawTarget = text(state.install.target) ? state.install.target.trim() : '';
+    if (rawTarget) {
+      write('install-target', middleTruncatePath(rawTarget));
+      $('install-target').setAttribute('title', rawTarget);
+      $('copy-path').disabled = false;
+    } else {
+      write('install-target', t('install.targetUnknown'));
+      $('install-target').removeAttribute('title');
+      $('copy-path').disabled = true;
+    }
 
     const latestVer = state.updateCheck?.latestVersion;
     const currentVer = state.install.version || state.version;
     const hasNewer = text(latestVer) && normalizeVersion(latestVer) !== normalizeVersion(currentVer);
-    $('latest-version-row').hidden = !hasNewer;
-    if (hasNewer) {
-      write('latest-version', versionLabel(latestVer));
-      const releaseUrl = state.updateCheck?.releaseUrl;
-      const safeUrl = text(releaseUrl) && /^https?:\/\//i.test(releaseUrl.trim()) ? releaseUrl.trim() : null;
-      $('latest-release-link').hidden = !safeUrl;
-      if (safeUrl) $('latest-release-link').setAttribute('href', safeUrl);
-      else $('latest-release-link').removeAttribute('href');
-    }
+    const releaseUrl = state.updateCheck?.releaseUrl;
+    const safeUrl = hasNewer && text(releaseUrl) && /^https?:\/\//i.test(releaseUrl.trim()) ? releaseUrl.trim() : null;
+    $('latest-release-link').hidden = !safeUrl;
+    if (safeUrl) $('latest-release-link').setAttribute('href', safeUrl);
+    else $('latest-release-link').removeAttribute('href');
   }
 
   function renderUnsupportedReason() {
@@ -183,7 +364,8 @@
   }
 
   function render() {
-    const dirty = isDirty();
+    const count = dirtyCount();
+    const dirty = count > 0;
     const canEdit = editable();
     const updatedLocked = release?.status === 'updated';
 
@@ -193,22 +375,29 @@
       write('connection-text', t('connection.loading'));
     }
 
-    $('model').disabled = !canEdit;
-    $('task-tier').disabled = !canEdit;
+    for (const radio of modelRadios()) {
+      radio.disabled = !canEdit;
+      radio.checked = !!draft && radio.value === draft.model;
+    }
+    for (const radio of tierRadios()) {
+      radio.disabled = !canEdit;
+      radio.checked = !!draft && radio.value === draft.taskTier;
+    }
+    syncAllThumbs();
+
     if (state) {
-      $('model').value = draft.model;
-      $('task-tier').value = draft.taskTier;
-      write('effort-value', t(MODEL_EFFORT_KEYS[draft.model]));
       const { research, self } = state.overrides;
       const showGuard = draft.model === 'pro' || research === 'pro' || self === 'pro';
       $('pro-guard').hidden = !showGuard;
-      $('model').setAttribute('aria-describedby', `model-effort model-note${showGuard ? ' pro-guard' : ''}`);
+      $('model').setAttribute('aria-describedby', `model-desc${showGuard ? ' pro-guard' : ''}`);
     } else {
-      write('effort-value', t('effort.pending'));
       $('pro-guard').hidden = true;
+      $('model').setAttribute('aria-describedby', 'model-desc');
     }
 
-    renderAutoRouteHint();
+    renderEffectiveStatus();
+    renderModelDesc();
+    renderTaskTierDesc();
     renderOverrides();
     renderInstallMeta();
 
@@ -216,8 +405,15 @@
     if (updatedLocked) write('reload-lock-hint', t('lock.reloadRequired'));
 
     $('reset').disabled = !canEdit || (draft?.model === 'auto' && draft?.taskTier === 'auto');
+    $('discard').disabled = !canEdit || !dirty;
     $('save').disabled = !canEdit || !dirty;
     $('save-label').textContent = t(busy === 'save' ? 'action.saving' : 'action.save');
+
+    const saveBarVisible = !!state && (dirty || busy === 'save');
+    $('save-bar').hidden = !saveBarVisible;
+    if (saveBarVisible) {
+      write('unsaved-count', t('saveBar.unsaved', { count: Math.max(count, 1) }));
+    }
 
     const saveStateKey = !state ? (busy ? 'state.loading' : 'state.disconnected')
       : busy === 'save' ? 'state.saving'
@@ -226,26 +422,35 @@
     const saveStateTone = !state ? '' : busy === 'save' ? 'busy' : dirty ? 'dirty' : 'ok';
     write('save-state', t(saveStateKey), saveStateTone);
 
-    const feedbackText = settingsStatus.key === 'feedback.saveFailed'
-      ? t('feedback.saveFailed', { message: resolveError(settingsStatus.error) })
-      : t(settingsStatus.key);
-    write('settings-feedback', feedbackText, settingsStatus.tone);
+    const feedbackEl = $('settings-feedback');
+    if (settingsStatus) {
+      const msg = settingsStatus.key === 'feedback.saveFailed'
+        ? t('feedback.saveFailed', { message: resolveError(settingsStatus.error) })
+        : t(settingsStatus.key);
+      feedbackEl.hidden = false;
+      write('settings-feedback', msg, settingsStatus.tone || '');
+    } else {
+      feedbackEl.hidden = true;
+      write('settings-feedback', '', '');
+    }
+
+    const latestVer = state?.updateCheck?.latestVersion;
+    const currentVer = state?.install?.version || state?.version;
+    const hasNewer = text(latestVer) && text(currentVer) && normalizeVersion(latestVer) !== normalizeVersion(currentVer);
+    const hasChecked = text(latestVer) && text(currentVer);
 
     $('update').hidden = updatedLocked;
     $('reload').hidden = !updatedLocked;
     $('update').disabled = !state?.install.canUpdate || !canEdit || dirty;
-    $('update-label').textContent = t(busy === 'update' ? 'action.updating' : 'action.update');
-    $('discard').hidden = !dirty || !canEdit;
+    $('update-label').textContent = t(
+      busy === 'update' ? 'action.updating' : (hasNewer ? 'action.installUpdate' : 'action.update')
+    );
 
     let updateMsg = t('update.default');
     let updateTone = '';
     if (busy === 'update') {
       updateMsg = t('update.checking');
       updateTone = 'busy';
-    } else if (state && !state.install.canUpdate) {
-      updateMsg = renderUnsupportedReason();
-    } else if (dirty) {
-      updateMsg = t('update.dirtyGuard');
     } else if (release) {
       updateTone = release.tone;
       if (release.status === 'current') {
@@ -258,8 +463,24 @@
       } else {
         updateMsg = t('update.failed', { message: resolveError(release.error) });
       }
+    } else if (state && !state.install.canUpdate) {
+      const reason = renderUnsupportedReason();
+      updateMsg = hasNewer
+        ? t('update.cachedNewerUnsupported', { version: versionLabel(latestVer), reason })
+        : reason;
+    } else if (dirty) {
+      updateMsg = t('update.dirtyGuard');
+    } else if (hasNewer) {
+      updateMsg = t('update.cachedNewer', { version: versionLabel(latestVer) });
+    } else if (hasChecked) {
+      updateMsg = t('update.cachedLatest');
+      updateTone = 'ok';
     }
     write('update-feedback', updateMsg, updateTone);
+
+    $('copy-path-label').textContent = t(copiedPath ? 'action.copied' : 'action.copy');
+    const copyUse = $('copy-path-icon')?.querySelector('use');
+    if (copyUse) copyUse.setAttribute('href', copiedPath ? '#i-check' : '#i-copy');
   }
 
   function applyLanguage(nextLang, { persist = false } = {}) {
@@ -281,14 +502,6 @@
     render();
   }
 
-  function setFeedbackForDraft(overrideKey = null) {
-    const dirty = isDirty();
-    settingsStatus = {
-      key: overrideKey || (dirty ? 'feedback.dirty' : 'feedback.synced'),
-      tone: dirty ? 'dirty' : '',
-    };
-  }
-
   async function load() {
     busy = 'load';
     loadError = null;
@@ -308,20 +521,54 @@
         csrfToken: data.csrfToken,
         install,
         runtime: data.runtime || null,
+        guard: data.guard || null,
         updateCheck: data.updateCheck || null,
       };
       draft = { ...config.settings };
       $('connection').hidden = true;
-      settingsStatus = { key: standalone ? 'feedback.preview' : 'feedback.default', tone: '' };
+      settingsStatus = null;
     } catch (err) {
       loadError = toErrorInfo(err);
       $('connection').dataset.tone = 'error';
       $('retry').hidden = false;
       $('retry').disabled = false;
-      settingsStatus = { key: 'feedback.disconnected', tone: '' };
+      settingsStatus = null;
     } finally {
       busy = '';
       render();
+    }
+  }
+
+  async function copyInstallPath() {
+    const target = state?.install?.target;
+    if (!text(target)) return;
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(target);
+        ok = true;
+      }
+    } catch {}
+    if (!ok) {
+      const area = document.createElement('textarea');
+      area.value = target;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      try { ok = document.execCommand('copy'); } catch {}
+      area.remove();
+    }
+    if (ok) {
+      copiedPath = true;
+      if (copyTimer) clearTimeout(copyTimer);
+      render();
+      copyTimer = setTimeout(() => {
+        copiedPath = false;
+        copyTimer = null;
+        render();
+      }, 1500);
     }
   }
 
@@ -331,29 +578,30 @@
 
   $('retry').addEventListener('click', () => { if (!busy) void load(); });
   $('model').addEventListener('change', e => {
-    if (!editable() || !isModel(e.target.value)) return;
+    if (!editable() || !isModel(e.target?.value)) return;
     draft = { ...draft, model: e.target.value };
-    setFeedbackForDraft();
+    settingsStatus = null;
     render();
   });
   $('task-tier').addEventListener('change', e => {
-    if (!editable() || !isTaskTier(e.target.value)) return;
+    if (!editable() || !isTaskTier(e.target?.value)) return;
     draft = { ...draft, taskTier: e.target.value };
-    setFeedbackForDraft();
+    settingsStatus = null;
     render();
   });
   $('reset').addEventListener('click', () => {
     if (!editable()) return;
     draft = { model: 'auto', taskTier: 'auto' };
-    setFeedbackForDraft(isDirty() ? 'feedback.resetDirty' : 'feedback.resetClean');
+    settingsStatus = isDirty() ? null : { key: 'feedback.resetClean', tone: '' };
     render();
   });
   $('discard').addEventListener('click', () => {
     if (!editable()) return;
     draft = { ...state.settings };
-    setFeedbackForDraft('feedback.discarded');
+    settingsStatus = { key: 'feedback.discarded', tone: '' };
     render();
-    $('model').focus();
+    const checked = modelRadios().find(r => r.checked) || modelRadios()[0];
+    checked?.focus();
   });
   $('save').addEventListener('click', async () => {
     if (!editable() || !isDirty()) return;
@@ -401,6 +649,15 @@
   $('reload').addEventListener('click', () => {
     if (release?.status === 'updated') window.location.reload();
   });
+  $('copy-path').addEventListener('click', () => { void copyInstallPath(); });
+
+  window.addEventListener('resize', syncAllThumbs);
+  if (typeof ResizeObserver === 'function') {
+    const segObserver = new ResizeObserver(() => syncAllThumbs());
+    if ($('model')) segObserver.observe($('model'));
+    if ($('task-tier')) segObserver.observe($('task-tier'));
+  }
+  document.fonts?.ready?.then(() => syncAllThumbs()).catch(() => {});
 
   applyLanguage(lang);
   void load();
