@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -22,6 +22,7 @@ export const STATE_DIR = explicitStateDir
   ? path.resolve(explicitStateDir)
   : process.env.PLUGIN_DATA ? path.resolve(process.env.PLUGIN_DATA)
   : process.env.PRO_HARNESS === 'codex' ? path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'plugin-data', 'pro-flash-orchestrator')
+  : process.env.PRO_HARNESS === 'cursor' ? path.join(process.env.CURSOR_HOME || path.join(os.homedir(), '.cursor'), 'plugin-data', 'pro-flash-orchestrator')
   : path.join(PLUGIN_DIR, '.state');
 // PLUGIN_DATA is not reliably shared with sidecars. This per-user AGY data
 // location survives install replacement and works with a read-only plugin.
@@ -311,10 +312,138 @@ let HARNESS = 'antigravity';
 
 /* ---------------------------------------------------------- harness adapter */
 
+/**
+ * Adapter contract (v0.9.0 design §4.1). Every supported host is described
+ * once, here, as data: how it is detected, how its raw tool names classify
+ * into the canonical tool classes the core guards consume, which worker
+ * model it falls back to, and its capability level (design §3). Core logic
+ * (quotas, dispatch discipline, Audit, locks, circuit breakers) only ever
+ * sees the normalized payload shape produced by the per-harness normalizers
+ * registered in HARNESS_NORMALIZERS below — adding a platform means adding
+ * one table entry plus one normalizer, never a new branch in a guard.
+ *
+ * Capability levels: L2 = lifecycle hooks can intercept/rewrite tool calls
+ * (hard guard); L1 = hooks/events cover only part of the surface, the rest
+ * is rules; L0 = rules/skills injection only (soft constraint, no guard).
+ */
+export const HARNESS_ADAPTERS = {
+  antigravity: {
+    id: 'antigravity',
+    capabilityLevel: 'L2',
+    workerFallback: 'flash',
+    failClosedOnError: false,
+    supportsSubagentIdentity: true,
+    supportsSpawnPool: true,
+    usesBrainArtifacts: true,
+    proRequiresUserMarker: true,
+    enforcesSubagentModelEnum: true,
+    // Antigravity payloads already arrive in the canonical shape.
+    toolClasses: {
+      read: ['read_file', 'view_file', 'view_content_chunk'],
+      write: ['write_file', 'write_to_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content'],
+      shell: ['run_command'],
+      spawn: ['invoke_subagent'],
+    },
+  },
+  claude: {
+    id: 'claude',
+    capabilityLevel: 'L2',
+    workerFallback: 'haiku',
+    failClosedOnError: false,
+    supportsSubagentIdentity: true,
+    supportsSpawnPool: false,
+    usesBrainArtifacts: false,
+    proRequiresUserMarker: false,
+    enforcesSubagentModelEnum: false,
+    toolClasses: {
+      read: ['Read', 'read_file', 'view_file'],
+      write: ['Write', 'Edit', 'MultiEdit', 'apply_patch', 'write_file', 'edit_file'],
+      shell: ['Bash', 'shell', 'exec_command', 'run_command'],
+      spawn: ['Task', 'Agent', 'spawn_agent', 'invoke_subagent'],
+    },
+  },
+  codex: {
+    id: 'codex',
+    capabilityLevel: 'L2',
+    workerFallback: 'gpt-5-mini',
+    failClosedOnError: true,
+    supportsSubagentIdentity: true,
+    supportsSpawnPool: false,
+    usesBrainArtifacts: false,
+    proRequiresUserMarker: true,
+    enforcesSubagentModelEnum: false,
+    toolClasses: {
+      read: ['Read', 'read_file', 'view_file'],
+      write: ['Write', 'Edit', 'MultiEdit', 'apply_patch', 'write_file', 'edit_file'],
+      shell: ['Bash', 'shell', 'exec_command', 'run_command'],
+      spawn: ['Task', 'Agent', 'spawn_agent', 'invoke_subagent'],
+    },
+  },
+  cursor: {
+    id: 'cursor',
+    // Probed in docs/cursor-capabilities.md: hooks hard-gate preToolUse,
+    // beforeShellExecution, beforeReadFile and subagentStart, but lack
+    // caller-role identity for cross-subagent mutex and contract injection,
+    // so Cursor lands as L1 (design §4.3 hybrid).
+    capabilityLevel: 'L1',
+    workerFallback: 'flash',
+    failClosedOnError: false,
+    supportsSubagentIdentity: false,
+    supportsSpawnPool: false,
+    usesBrainArtifacts: false,
+    proRequiresUserMarker: false,
+    enforcesSubagentModelEnum: false,
+    toolClasses: {
+      read: ['read_file', 'Read', 'view_file'],
+      write: [
+        'edit_file', 'write_file', 'Edit', 'Write', 'MultiEdit', 'apply_patch',
+        'StrReplace', 'SearchReplace', 'Delete', 'EditNotebook',
+      ],
+      shell: ['run_command', 'shell', 'Shell', 'Bash', 'exec_command', 'run_terminal_cmd'],
+      spawn: ['invoke_subagent', 'Task', 'Agent'],
+    },
+  },
+  copilot: {
+    id: 'copilot',
+    // Instructions/skills injection only; covered by the generic Skill pack
+    // (design §4.4), no runtime adapter and no guard claims.
+    capabilityLevel: 'L0',
+    workerFallback: 'flash',
+    failClosedOnError: false,
+    supportsSubagentIdentity: false,
+    supportsSpawnPool: false,
+    usesBrainArtifacts: false,
+    proRequiresUserMarker: false,
+    enforcesSubagentModelEnum: false,
+    toolClasses: { read: [], write: [], shell: [], spawn: [] },
+  },
+};
+
+export function adapterFor(harness = HARNESS) {
+  return HARNESS_ADAPTERS[harness] || HARNESS_ADAPTERS.antigravity;
+}
+
+/** Capability level + guard posture for a harness (design §3 / §4.1). */
+export function adapterCapability(harness = HARNESS) {
+  const adapter = adapterFor(harness);
+  return {
+    harness: adapter.id,
+    level: adapter.capabilityLevel,
+    hardGuard: adapter.capabilityLevel === 'L2',
+    partialGuard: adapter.capabilityLevel === 'L1',
+  };
+}
+
 export function detectHarness(rawPayload) {
+  if (Object.hasOwn(HARNESS_ADAPTERS, process.env.PRO_HARNESS)) return process.env.PRO_HARNESS;
   const raw = rawPayload && typeof rawPayload === 'object' ? rawPayload : null;
   if (!raw) return 'antigravity';
-  if (['codex', 'claude', 'antigravity'].includes(process.env.PRO_HARNESS)) return process.env.PRO_HARNESS;
+  // Cursor hook payloads carry cursor_version / generation_id / workspace_roots
+  // and never the Claude/Codex session_id + tool_name pair.
+  if (raw.cursor_version !== undefined || typeof raw.generation_id === 'string' ||
+      Array.isArray(raw.workspace_roots)) {
+    return 'cursor';
+  }
   if (raw.hook_event_name || raw.session_id || raw.tool_name) {
     const model = String(raw.model || '');
     if (/claude|^(?:haiku|sonnet|opus)\b/i.test(model)) return 'claude';
@@ -518,9 +647,9 @@ export function targetWorkerModel(harness = HARNESS, taskType = '', payload = CT
   }
   const trimmedEnv = roleModelEnv(taskType).trim() || (process.env.PRO_WORKER_MODEL || '').trim();
   if (trimmedEnv) return trimmedEnv;
-  if (harness === 'claude') return 'haiku';
-  if (harness === 'codex') return 'gpt-5-mini';
-  return 'flash';
+  // Per-platform worker fallback lives in the adapter contract table
+  // (claude -> haiku, codex -> gpt-5-mini, everything else -> flash).
+  return adapterFor(harness).workerFallback || 'flash';
 }
 
 
@@ -679,6 +808,193 @@ export function detectModelCapabilities(payload = CTX, force = false) {
   } finally { releaseLock(CAPABILITIES_LOCK); }
 }
 
+/* ------------------------------------------------------------ quota tiers */
+
+/**
+ * Task-scale quota tiers (design §5, numbers inherited verbatim from the
+ * v1 §4.2 table). Implemented ONCE in the core layer: adapters only supply
+ * signals (mentioned files, keywords, git state); every guard consumes
+ * tierLimits(). M is exactly the v0.8.1 behaviour.
+ */
+export const TIER_ORDER = ['S', 'M', 'L', 'XL'];
+export const TIER_TABLE = {
+  S: { directRead: 2, directWrite: 1, benchmark: 1, fanout: 2, batches: 1, auditCap: 6 },
+  M: { directRead: 3, directWrite: 2, benchmark: 2, fanout: 5, batches: 1, auditCap: 10 },
+  L: { directRead: 5, directWrite: 3, benchmark: 2, fanout: 5, batches: 2, auditCap: 14 },
+  XL: { directRead: 8, directWrite: 4, benchmark: 2, fanout: 5, batches: 3, auditCap: 20 },
+};
+
+const isAgyHarness = (harness) => !harness || harness === 'antigravity';
+const TASK_TIER_FILE = path.join(
+  explicitStateDir || !isAgyHarness(process.env.PRO_HARNESS)
+    ? STATE_DIR
+    : path.dirname(PANEL_SETTINGS_FILE),
+  'task-tier.json'
+);
+export const TASK_TIER_CHOICES = ['auto', ...TIER_ORDER];
+
+function checkedTaskTierSetting(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value) ||
+      Reflect.ownKeys(value).length !== 1 || !Object.hasOwn(value, 'tier')) {
+    throw new TypeError('Expected exactly one task tier setting: tier');
+  }
+  const { tier } = value;
+  if (!TASK_TIER_CHOICES.includes(tier)) {
+    throw new TypeError('Task tier must be auto, S, M, L or XL');
+  }
+  return { tier };
+}
+
+/** Panel "task scale" setting, stored beside worker-settings.json (AGY) or STATE_DIR. */
+export function readTaskTierSetting(harness = process.env.PRO_HARNESS || HARNESS) {
+  try {
+    const file = !explicitStateDir && !isAgyHarness(harness)
+      ? path.join(STATE_DIR, 'task-tier.json')
+      : TASK_TIER_FILE;
+    return checkedTaskTierSetting(JSON.parse(fs.readFileSync(file, 'utf8')));
+  } catch { return { tier: 'auto' }; }
+}
+
+export function writeTaskTierSetting(value) {
+  const settings = checkedTaskTierSetting(value);
+  fs.mkdirSync(path.dirname(TASK_TIER_FILE), { recursive: true, mode: 0o700 });
+  const tmp = `${TASK_TIER_FILE}.${randomUUID()}.tmp`;
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, TASK_TIER_FILE);
+  } catch (error) {
+    try { fs.unlinkSync(tmp); } catch { /* preserve the original error */ }
+    throw error;
+  }
+  return settings;
+}
+
+const XL_KEYWORDS = /全仓|全仓库|整个仓库|迁移|批量|所有模块|全部模块|repo-wide|whole repo|migration|migrate|bulk|all modules/i;
+const L_KEYWORDS = /重构|跨模块|前后端|多个模块|refactor|cross-module|multi-module|full-stack/i;
+
+/** Deterministic tier signals from the user's turn text (design §4.4 v1). */
+export function tierSignalsFromInput(input) {
+  const text = String(input || '');
+  const files = new Set();
+  for (const match of text.matchAll(/[\w.-]+(?:[\\/][\w.-]+)+\.[a-zA-Z]{1,8}\b/g)) {
+    files.add(match[0].toLowerCase());
+  }
+  for (const match of text.matchAll(/`([^`\s]{1,200})`/g)) {
+    if (/[\\/]/.test(match[1]) || /\.[a-zA-Z]{1,8}$/.test(match[1])) files.add(match[1].toLowerCase());
+  }
+  return { fileCount: files.size, xl: XL_KEYWORDS.test(text), l: L_KEYWORDS.test(text) };
+}
+
+/** Count modified/untracked files in a workspace via `git status --porcelain`. */
+export function countChangedFiles(workspace) {
+  if (!workspace || typeof workspace !== 'string') return 0;
+  try {
+    const res = spawnSync('git', ['status', '--porcelain'], {
+      cwd: workspace,
+      encoding: 'utf8',
+      timeout: 1500,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    if (res.status === 0 && res.stdout) {
+      return res.stdout.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
+    }
+  } catch { /* non-git workspace or git unavailable */ }
+  return 0;
+}
+
+/**
+ * Resolve the tier for one user turn. Explicit sources win and never
+ * escalate: [SCALE=X] marker in the turn text, PRO_TASK_TIER env, then the
+ * panel task-tier setting. Otherwise the heuristic: >=6 mentioned/changed
+ * files or an XL keyword -> XL; 3-5 files or an L keyword -> L; exactly one
+ * file and no spread keyword -> S; everything else -> M. PRO_TIER_AUTO=0
+ * pins the heuristic to M.
+ */
+export function resolveTaskTier({ input = '', changedFiles = 0, env = process.env } = {}) {
+  const marker = String(input).match(/\[SCALE=(S|M|L|XL)\]/i)?.[1]?.toUpperCase() || '';
+  const envTier = String(env.PRO_TASK_TIER || '').toUpperCase();
+  const panelTier = readTaskTierSetting().tier;
+  const explicit = [marker, envTier, panelTier].find((value) => TIER_ORDER.includes(value)) || '';
+  if (explicit) return { tier: explicit, source: 'explicit' };
+  if (env.PRO_TIER_AUTO === '0') return { tier: 'M', source: 'heuristic' };
+  const signals = tierSignalsFromInput(input);
+  const files = Math.max(signals.fileCount, Number(changedFiles) || 0);
+  if (files >= 6 || signals.xl) return { tier: 'XL', source: 'heuristic' };
+  if (files >= 3 || signals.l) return { tier: 'L', source: 'heuristic' };
+  if (files === 1) return { tier: 'S', source: 'heuristic' };
+  return { tier: 'M', source: 'heuristic' };
+}
+
+/**
+ * Effective limits for a tier under a session strategy. flash-main-relaxed
+ * multiplies direct reads/writes by 2 (design §4.3 v1), and scales benchmark
+ * writes proportionally capped at directWrite (so M matches v0.8.1's 4-file
+ * Flash direct write limit); fan-out, batches and the Audit cap are never
+ * multiplied.
+ */
+export function tierLimits(tier, strategy = '') {
+  const base = TIER_TABLE[tier] || TIER_TABLE.M;
+  const mult = strategy === 'flash-main-relaxed' ? 2 : 1;
+  const directWrite = base.directWrite * mult;
+  return {
+    tier: TIER_TABLE[tier] ? tier : 'M',
+    directRead: base.directRead * mult,
+    directWrite,
+    benchmark: Math.min(base.benchmark * mult, directWrite),
+    fanout: base.fanout,
+    batches: base.batches,
+    auditCap: base.auditCap,
+  };
+}
+
+/**
+ * In-turn escalation (design §4.4 v1): a non-explicit tier that hits a
+ * read/write cap rises one step and lets the call through, at most once per
+ * turn; XL stays denied. Mutates the session state; returns true when the
+ * tier rose.
+ */
+export function escalateTier(state) {
+  if (!state || typeof state !== 'object') return false;
+  if (state.tierSource === 'explicit' || state.tierEscalated === true) return false;
+  const index = TIER_ORDER.indexOf(state.taskTier || 'M');
+  if (index < 0 || index >= TIER_ORDER.length - 1) return false;
+  state.taskTier = TIER_ORDER[index + 1];
+  state.tierEscalated = true;
+  return true;
+}
+
+/* --------------------------------------------------------- risk axis (§5) */
+
+/**
+ * High-risk path segments (auth, payments, migration, secrets, schema).
+ * Maintained once here for every platform: matching files get NO extra
+ * write quota, but Audit upgrades to full changed-line review.
+ */
+const HIGH_RISK_SEGMENTS = new Set([
+  'auth', 'authn', 'authz', 'authentication', 'authorization', 'login', 'signin', 'session',
+  'credential', 'credentials', 'secret', 'secrets', 'password', 'passwords', 'passwd',
+  'token', 'tokens', 'apikey', 'api-key', 'private', 'keys', 'keystore',
+  'payment', 'payments', 'pay', 'billing', 'checkout', 'invoice', 'refund',
+  'migration', 'migrations', 'migrate', 'schema', 'schemas', 'ddl',
+  '鉴权', '支付', '迁移', '密钥', '凭据', '密码',
+]);
+const HIGH_RISK_BASENAMES = new Set(['.env', 'id_rsa', 'id_ed25519', 'credentials', 'credentials.json']);
+
+export function isHighRiskPath(file) {
+  if (!file || typeof file !== 'string') return false;
+  const unified = file.replace(/\\/g, '/').toLowerCase();
+  const segments = unified.split('/').filter(Boolean);
+  const base = segments[segments.length - 1] || '';
+  if (HIGH_RISK_BASENAMES.has(base) || base.startsWith('.env.')) return true;
+  return segments.some((segment) =>
+    segment.split(/[._-]+/).some((token) => HIGH_RISK_SEGMENTS.has(token)));
+}
+
 /** Native Orchestrator owns dispatch and file-count policy; retain other guards. */
 export function isNativeOrchestrator(payload) {
   return process.env.PRO_NATIVE_ORCHESTRATOR === '1' ||
@@ -707,10 +1023,19 @@ export function extractApplyPatchPaths(input) {
   return [...new Set(paths)];
 }
 
+/**
+ * Payload normalization dispatch (design §4.1). Each harness registers one
+ * normalizer; the canonical shape it produces (conversationId, toolCall.name
+ * in {read_file, write_file, run_command, invoke_subagent, ...}, args with
+ * AGY-style fields) is the only shape core logic consumes.
+ */
 export function normalizeIncomingPayload(raw, harness = HARNESS) {
   if (!raw || typeof raw !== 'object') return {};
-  if (harness !== 'claude' && harness !== 'codex') return raw;
+  const normalizer = HARNESS_NORMALIZERS[harness];
+  return normalizer ? normalizer(raw, harness) : raw;
+}
 
+function normalizeClaudeCodexPayload(raw, harness) {
   raw._harness = harness;
   if (raw.tool_name !== undefined && raw._rawToolName === undefined) {
     raw._rawToolName = raw.tool_name;
@@ -754,8 +1079,9 @@ export function normalizeIncomingPayload(raw, harness = HARNESS) {
     const input = raw.tool_input && typeof raw.tool_input === 'object'
       ? raw.tool_input
       : rawTool === 'apply_patch' && typeof raw.tool_input === 'string' ? { input: raw.tool_input } : {};
+    const classes = adapterFor(harness).toolClasses;
 
-    if (rawTool === 'Read' || rawTool === 'read_file' || rawTool === 'view_file') {
+    if (classes.read.includes(rawTool)) {
       const filePath = input.file_path || input.path || input.AbsolutePath || input.Path || input.FilePath || '';
       const args = {
         ...input,
@@ -771,14 +1097,7 @@ export function normalizeIncomingPayload(raw, harness = HARNESS) {
         }
       }
       raw.toolCall = { name: 'read_file', args };
-    } else if (
-      rawTool === 'Write' ||
-      rawTool === 'Edit' ||
-      rawTool === 'MultiEdit' ||
-      rawTool === 'apply_patch' ||
-      rawTool === 'write_file' ||
-      rawTool === 'edit_file'
-    ) {
+    } else if (classes.write.includes(rawTool)) {
       const patchPaths = rawTool === 'apply_patch' ? extractApplyPatchPaths(input) : [];
       if (rawTool === 'apply_patch') raw._patchPaths = patchPaths;
       const targetPath =
@@ -796,23 +1115,13 @@ export function normalizeIncomingPayload(raw, harness = HARNESS) {
           ...(targetPath ? { Path: targetPath } : {}),
         },
       };
-    } else if (
-      rawTool === 'Bash' ||
-      rawTool === 'shell' ||
-      rawTool === 'exec_command' ||
-      rawTool === 'run_command'
-    ) {
+    } else if (classes.shell.includes(rawTool)) {
       const cmd = splitArgsCommand(input.command || input.cmd || input.CommandLine || input.Command || '');
       raw.toolCall = {
         name: 'run_command',
         args: { ...input, CommandLine: cmd },
       };
-    } else if (
-      rawTool === 'Task' ||
-      rawTool === 'Agent' ||
-      rawTool === 'spawn_agent' ||
-      rawTool === 'invoke_subagent'
-    ) {
+    } else if (classes.spawn.includes(rawTool)) {
       const subType = String(input.subagent_type || input.agent_type || input.TypeName || 'self').toLowerCase();
       const typeName =
         subType.includes('explore') || subType.includes('research') || subType.includes('plan')
@@ -836,6 +1145,127 @@ export function normalizeIncomingPayload(raw, harness = HARNESS) {
 
   return raw;
 }
+
+/**
+ * Cursor hook payloads (design §4.3) mix generic `preToolUse` (`tool_name` +
+ * `tool_input`) with event-specific shapes (`beforeShellExecution`,
+ * `beforeReadFile`, `subagentStart`, `afterFileEdit`, `beforeSubmitPrompt`).
+ * Normalization maps gateable events onto the canonical `toolCall` shape,
+ * supports both `offset`/`limit` and `start_line`/`end_line` read slices,
+ * and falls back to the session's `lastUserInput` when an event omits prompt text.
+ */
+const canonicalToolKey = (name) => String(name || '').trim().replace(/[\s_-]+/g, '').toLowerCase();
+
+function normalizeCursorPayload(raw, harness) {
+  raw._harness = harness;
+  if (raw._rawToolInput === undefined) {
+    raw._rawToolInput = raw.tool_input && typeof raw.tool_input === 'object' ? { ...raw.tool_input } : {};
+  }
+  if (!raw.conversationId) {
+    raw.conversationId = raw.conversation_id || raw.conversationId || 'unknown';
+  }
+  if (!raw.workspacePaths) {
+    raw.workspacePaths = Array.isArray(raw.workspace_roots) && raw.workspace_roots.length > 0
+      ? raw.workspace_roots : [process.cwd()];
+  }
+  if (raw.transcriptPath === undefined) raw.transcriptPath = raw.transcript_path || '';
+  if (raw.modelName === undefined) raw.modelName = raw.model || '';
+  if (raw.lastUserInput === undefined) {
+    const directPrompt = typeof raw.prompt === 'string' ? raw.prompt
+      : typeof raw.text === 'string' ? raw.text : '';
+    if (directPrompt || String(raw.hook_event_name || '') === 'beforeSubmitPrompt') {
+      raw.lastUserInput = directPrompt;
+    } else {
+      raw.lastUserInput = readSession(raw.conversationId)?.lastUserInput || '';
+    }
+  }
+
+  if (!raw.toolCall) {
+    const event = String(raw.hook_event_name || '');
+    if (event === 'preToolUse' && raw.tool_name) {
+      // Generic tool gate: tool_name/tool_input mirror the Claude-Codex shape.
+      const rawTool = String(raw.tool_name || '');
+      if (raw._rawToolName === undefined) raw._rawToolName = rawTool;
+      const toolKey = canonicalToolKey(rawTool);
+      const input = raw.tool_input && typeof raw.tool_input === 'object'
+        ? raw.tool_input
+        : toolKey === 'applypatch' && typeof raw.tool_input === 'string' ? { input: raw.tool_input } : {};
+      raw._rawToolInput = { ...input };
+      const classes = adapterFor(harness).toolClasses;
+      const matchesClass = (list) => Array.isArray(list) && list.some((entry) => canonicalToolKey(entry) === toolKey);
+
+      if (matchesClass(classes.shell)) {
+        const cmd = splitArgsCommand(input.command || input.cmd || '');
+        raw.toolCall = { name: 'run_command', args: { ...input, CommandLine: cmd } };
+      } else if (matchesClass(classes.read)) {
+        const filePath = input.file_path || input.path || input.AbsolutePath || input.Path || input.FilePath || '';
+        const args = { ...input, ...(filePath ? { AbsolutePath: filePath, Path: filePath, filePath } : {}) };
+        if (input.start_line !== undefined || input.end_line !== undefined) {
+          const startLine = Number(input.start_line);
+          const endLine = Number(input.end_line);
+          if (Number.isFinite(startLine) && startLine > 0) args.StartLine = startLine;
+          if (Number.isFinite(endLine) && endLine > 0) args.EndLine = endLine;
+        } else if (input.offset !== undefined || input.limit !== undefined) {
+          const startLine = Number(input.offset || 1);
+          if (Number.isFinite(startLine)) {
+            args.StartLine = startLine;
+            if (input.limit !== undefined && input.limit !== null && Number(input.limit) > 0) {
+              args.EndLine = startLine + Number(input.limit) - 1;
+            }
+          }
+        }
+        raw.toolCall = { name: 'read_file', args };
+      } else if (matchesClass(classes.write)) {
+        const isPatch = toolKey === 'applypatch';
+        const patchPaths = isPatch ? extractApplyPatchPaths(input) : [];
+        if (isPatch) raw._patchPaths = patchPaths;
+        const targetPath = patchPaths[0] || input.file_path || input.path || input.AbsolutePath ||
+          input.target_file || input.target_notebook || input.notebook_path ||
+          input.Path || input.TargetFile || input.FilePath || '';
+        raw.toolCall = { name: 'write_file', args: { ...input, ...(targetPath ? { Path: targetPath } : {}) } };
+      } else if (matchesClass(classes.spawn)) {
+        const subType = String(input.subagent_type || input.agent_type || 'self').toLowerCase();
+        const typeName = subType.includes('explore') || subType.includes('research') || subType.includes('plan')
+          ? 'research' : 'self';
+        const prompt = input.prompt !== undefined ? input.prompt
+          : input.task !== undefined ? input.task
+            : input.message !== undefined ? input.message : input.description || '';
+        raw.toolCall = {
+          name: 'invoke_subagent',
+          args: { ...input, TypeName: typeName, Model: input.model || 'inherit', Prompt: String(prompt || '') },
+        };
+      } else {
+        raw.toolCall = { name: rawTool, args: { ...input } };
+      }
+    } else if (event === 'beforeShellExecution' || event === 'beforeMCPExecution') {
+      const cmd = typeof raw.command === 'string' ? raw.command
+        : splitArgsCommand(raw.command || raw.tool_input?.command || '');
+      raw.toolCall = { name: 'run_command', args: { ...raw._rawToolInput, CommandLine: cmd } };
+      if (raw.tool_name !== undefined && raw._rawToolName === undefined) raw._rawToolName = raw.tool_name;
+    } else if (event === 'afterFileEdit') {
+      const filePath = raw.file_path || raw.tool_input?.file_path || '';
+      raw.toolCall = {
+        name: 'write_file',
+        args: { ...(filePath ? { Path: filePath } : {}) },
+        observeOnly: true,
+      };
+    } else if (event === 'beforeReadFile') {
+      const filePath = raw.file_path || raw.tool_input?.file_path || '';
+      raw.toolCall = {
+        name: 'read_file',
+        args: { ...(filePath ? { AbsolutePath: filePath, Path: filePath, filePath } : {}) },
+        observeOnly: true,
+      };
+    }
+  }
+  return raw;
+}
+
+const HARNESS_NORMALIZERS = {
+  claude: normalizeClaudeCodexPayload,
+  codex: normalizeClaudeCodexPayload,
+  cursor: normalizeCursorPayload,
+};
 
 /* ------------------------------------------------------------------ input */
 
@@ -1190,6 +1620,7 @@ export function logDecision(entry) {
     const record = {
       ts: new Date().toISOString(),
       ...(conv ? { conv } : {}),
+      harness: HARNESS,
       ...((process.env.PRO_TEST === '1' || process.env.ARGON_TEST === '1') ? { test: true } : {}),
       ...safeEntry,
     };

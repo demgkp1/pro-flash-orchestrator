@@ -125,14 +125,25 @@ try {
       (!check.verified ? 'Worker dispatch is blocked until a real model verification succeeds; other guards remain active.' : '');
     emit(mode === 'shadow' || identity.sub ? {} : context(event,text));
   } else if(event === 'UserPromptSubmit') {
+    const prompt=String(raw.prompt || '');
+    const cwd=raw.cwd || payload.workspacePaths?.[0] || '';
+    const strategy='strict-worker';
+    const tierInfo=lib.resolveTaskTier({input:prompt,changedFiles:lib.countChangedFiles(cwd)});
     const updated=lib.updateSession(identity.root,s=>{
-      s.lastUserInput=String(raw.prompt || '');s.lastUserTurnId=String(raw.turn_id || '');
+      s.lastUserInput=prompt;s.lastUserTurnId=String(raw.turn_id || '');
       s.userTurnSequence=Number(s.userTurnSequence || 0)+1;s.currentBatchSpawns=0;s.currentBatchResearchSpawns=0;
       s.spawnTurnKey='';s.lastSpawnUserInput='';
-      s.readsSinceDispatch=[];s.writesSinceDispatch=[];s.maxReadsAllowed=3;
+      s.auditPendingWakeup=false;
+      s.readsSinceDispatch=[];s.writesSinceDispatch=[];
+      // Core-layer tier resolution (design §5), same as PreInvocation.
+      s.taskTier=tierInfo.tier;s.tierSource=tierInfo.source;s.tierEscalated=false;
+      s.batchStarted=false;s.batchesUsed=0;s.benchmarkWrites=[];
+      s.strategy=strategy;
+      s.maxReadsAllowed=lib.tierLimits(tierInfo.tier, strategy).directRead;
       s.phase='explore';s.auditSliceQuota=0;
     });
     if(!updated) throw new Error('Cannot update turn state');
+    lib.logDecision({hook:'pre-invocation',action:'tier',mode,strategy,tier:tierInfo.tier,source:tierInfo.source});
     emit({});
   } else if(event === 'PreToolUse') {
     const tool=nativeTool;
