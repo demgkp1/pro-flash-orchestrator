@@ -14,16 +14,19 @@ sandwich workflow:
    Never bulk-read many files yourself.
 2. **Benchmark + fan-out**: write at most 2 benchmark files yourself, then
    dispatch the remaining files to `flash-worker` subagents in ONE parallel
-   batch (fan-out cap enforced by hooks). Give each worker a disjoint file
-   set — workers must never edit the same file (rules-only on Cursor: hooks
-   cannot see which subagent is calling, so this partition is your job).
+   batch (fan-out cap enforced by hooks; include a `[SHARED-BRIEF]` section
+   with locked shared interfaces and benchmark line numbers so workers stay
+   aligned). Give each worker a disjoint file set — workers must never edit
+   the same file (rules-only on Cursor: hooks cannot see which subagent is
+   calling, so this partition is your job).
 3. **Audit**: after workers report, check `git status --porcelain`, then
    slice-read the reported line ranges (20-60 lines each) instead of
    re-reading whole files.
 
 ## Dispatch contract (pre-baked — hooks cannot append it at runtime)
 
-Every worker dispatch must carry this contract in its task text:
+Every worker dispatch must carry this contract in its task text (plus
+`[SHARED-BRIEF]` when parallel `flash-worker` tasks share interfaces):
 
 - Research workers: structured report only — module analysis, file:line
   evidence, risks, top recommendations; no file edits; code snippets <=10
@@ -32,6 +35,10 @@ Every worker dispatch must carry this contract in its task text:
   `| absolute file path | line range | core change | focused test command & result |`;
   edit only the assigned files; run only focused single-file tests, never a
   full build or full regression suite.
+- Escalation (`[ESCALATE]`): on 2 consecutive command/test failures or any
+  conflict with `[SHARED-BRIEF]` / interface assumptions, stop retrying
+  immediately and escalate to Pro with 5 fields:
+  `blocker | failing command | last 20 lines of error | modified files | suggested adjustment`.
 
 ## Quotas (per user turn; tier from the session card)
 

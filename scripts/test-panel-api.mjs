@@ -21,17 +21,54 @@ const upgraded = { status: 'updated', version: '1.1.0', previousVersion: '1.0.0'
 const asPost = (data, headers) => ({ method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(data) });
 const auth = { 'X-Sidecar-Token': uiToken };
 
+const defaultOrch = { active: false, source: null, model: null, policy: 'coexist' };
+const defaultBypass = { armed: false, armedAt: 0, expiresAt: 0, remainingMs: 0, source: '' };
+const defaultLocks = { totalLocks: 0, staleLocks: 0, buildLockActive: false, activeBatchClaimsSessions: 0 };
+
 async function fixture(t, { preview = false, token = uiToken, actions: extra = {} } = {}) {
-  const calls = { read: 0, readTaskTier: 0, inspect: 0, write: [], writeTaskTier: [], update: [] };
+  const calls = {
+    read: 0,
+    readTaskTier: 0,
+    readOrchMode: 0,
+    inspect: 0,
+    write: [],
+    writeTaskTier: [],
+    writeOrchMode: [],
+    bypassArm: 0,
+    bypassClear: 0,
+    cleanLocks: [],
+    resetFallback: 0,
+    update: [],
+  };
   let saved = { model: defaults.model };
   let savedTaskTier = { tier: defaults.taskTier };
+  let savedOrchMode = 'coexist';
+  let savedBypass = { ...defaultBypass };
+  let savedRuntimeStatus = { orchestrator: null, routeFallback: null, updatedAt: 0 };
   const actions = {
     readPanelSettings() { calls.read++; return saved; },
     readTaskTierSetting() { calls.readTaskTier++; return savedTaskTier; },
+    readOrchestratorModeSetting() { calls.readOrchMode++; return savedOrchMode; },
     panelModelOverrides: () => overrides,
     inspectPanelInstall() { calls.inspect++; return install; },
     writePanelSettings(next) { calls.write.push(next); return saved = { ...next }; },
     writeTaskTierSetting(next) { calls.writeTaskTier.push(next); return savedTaskTier = { ...next }; },
+    writeOrchestratorModeSetting(mode) { calls.writeOrchMode.push(mode); savedOrchMode = mode; return { mode }; },
+    readBypassTurn() { return savedBypass; },
+    armBypassTurn() { calls.bypassArm++; return savedBypass = { armed: true, armedAt: 1000, expiresAt: 601000, remainingMs: 600000, source: 'panel' }; },
+    clearBypassTurn() { calls.bypassClear++; savedBypass = { ...defaultBypass }; return { armed: false }; },
+    readRuntimeStatus() { return savedRuntimeStatus; },
+    clearRouteFallbackStatus() { calls.resetFallback++; savedRuntimeStatus = { ...savedRuntimeStatus, routeFallback: null }; return { cleared: true, clearedSessions: 1 }; },
+    inspectLocks() { return { ...defaultLocks }; },
+    cleanStaleLocks(opts) { calls.cleanLocks.push(opts); return { removedLocks: 2, clearedClaimSessions: opts?.includeBatchClaims ? 1 : 0, remainingLocks: 0 }; },
+    summarizeTelemetry({ days = 7 } = {}) {
+      return {
+        days,
+        totals: { totalOffloaded: 5, estimatedTokensSaved: 1200, frictionRate: 10, frictionHint: false },
+        recent7d: { totalOffloaded: 5, estimatedTokensSaved: 1200, frictionRate: 10, frictionHint: false },
+        latestSession: { totalOffloaded: 2, estimatedTokensSaved: 400, frictionRate: 0, frictionHint: false },
+      };
+    },
     updateFromPanel(...args) { calls.update.push(args); return upgraded; },
     ...extra,
   };
@@ -78,7 +115,21 @@ test('desktop GET shows local state without running an update; assets are an exp
   assert.equal(first.status, 200);
   assert.equal(first.headers.get('access-control-allow-origin'), null);
   assert.equal(first.headers.get('cache-control'), 'no-store');
-  const { csrfToken, runtime, guard, updateCheck, ...data } = await first.json();
+  const {
+    csrfToken,
+    runtime,
+    guard,
+    updateCheck,
+    orchestratorMode,
+    orchestratorModeChoices,
+    orchestratorModeEnvOverride,
+    orchestrator,
+    routeFallback,
+    bypassTurn,
+    lockHealth,
+    telemetry,
+    ...data
+  } = await first.json();
   assert.match(csrfToken, /^[\w-]{40,}$/);
   assert.notEqual(csrfToken, uiToken);
   assert.deepEqual(data, { version: '1.0.0', settings: defaults, overrides, install });
@@ -95,7 +146,29 @@ test('desktop GET shows local state without running an update; assets are an exp
   assert.ok(updateCheck.latestVersion === null || typeof updateCheck.latestVersion === 'string');
   assert.ok(updateCheck.releaseUrl === null || typeof updateCheck.releaseUrl === 'string');
   assert.ok(updateCheck.checkedAt === null || typeof updateCheck.checkedAt === 'string');
-  assert.deepEqual(await (await get('/api/state?token=ignored-on-GET')).json(), { ...data, runtime, guard, updateCheck, csrfToken });
+  assert.equal(orchestratorMode, 'coexist');
+  assert.deepEqual(orchestratorModeChoices, ['coexist', 'lite-full']);
+  assert.ok(orchestratorModeEnvOverride === null || typeof orchestratorModeEnvOverride === 'string');
+  assert.deepEqual(orchestrator, defaultOrch);
+  assert.equal(routeFallback, null);
+  assert.deepEqual(bypassTurn, defaultBypass);
+  assert.deepEqual(lockHealth, defaultLocks);
+  assert.equal(telemetry.days, 7);
+  assert.deepEqual(await (await get('/api/state?token=ignored-on-GET')).json(), {
+    ...data,
+    runtime,
+    guard,
+    updateCheck,
+    orchestratorMode,
+    orchestratorModeChoices,
+    orchestratorModeEnvOverride,
+    orchestrator,
+    routeFallback,
+    bypassTurn,
+    lockHealth,
+    telemetry,
+    csrfToken,
+  });
   for (const [path, type] of [['/?token=test&conversationId=synthetic', 'text/html'], ['/app.js?v=1', 'application/javascript'], ['/style.css', 'text/css']]) {
     const r = await get(path);
     assert.equal(r.status, 200, path);
@@ -238,8 +311,8 @@ test('settings reject legacy pairs, extra fields, invalid models and invalid tas
   const { csrfToken } = await (await get('/api/state')).json();
   for (const [path, data, code] of [
     ['/api/settings', null, 'INVALID_JSON'], ['/api/settings', [], 'INVALID_JSON'], ['/api/settings', { csrfToken }, 'INVALID_PAYLOAD'],
-    ['/api/settings', { csrfToken, model: 'auto' }, 'INVALID_PAYLOAD'],
     ['/api/settings', { csrfToken, taskTier: 'L' }, 'INVALID_PAYLOAD'],
+    ['/api/settings', { csrfToken, orchestratorMode: 'lite-full' }, 'INVALID_PAYLOAD'],
     ['/api/settings', { csrfToken, research: 'flash', self: 'inherit' }, 'INVALID_PAYLOAD'],
     ['/api/settings', { csrfToken, ...defaults, self: 'pro' }, 'INVALID_PAYLOAD'], ['/api/settings', { csrfToken, ...defaults, overrides }, 'INVALID_PAYLOAD'],
     ['/api/settings', { csrfToken, model: 'xhigh', taskTier: 'auto' }, 'INVALID_MODEL'], ['/api/settings', { csrfToken, model: [], taskTier: 'auto' }, 'INVALID_MODEL'],
@@ -249,6 +322,8 @@ test('settings reject legacy pairs, extra fields, invalid models and invalid tas
     ['/api/settings', { csrfToken, model: 'auto', taskTier: 123 }, 'INVALID_TASK_TIER'],
     ['/api/settings', { csrfToken, model: 'auto', taskTier: null }, 'INVALID_TASK_TIER'],
     ['/api/settings', { csrfToken, model: 'auto', taskTier: [] }, 'INVALID_TASK_TIER'],
+    ['/api/settings', { csrfToken, model: 'auto', taskTier: 'auto', orchestratorMode: 'invalid' }, 'INVALID_ORCHESTRATOR_MODE'],
+    ['/api/settings', { csrfToken, model: 'auto', orchestratorMode: 123 }, 'INVALID_ORCHESTRATOR_MODE'],
     ['/api/settings', { csrfToken, ...defaults, ['__proto__']: {} }, 'INVALID_PAYLOAD'], ['/api/settings?model=pro', { csrfToken, ...defaults }, 'INVALID_QUERY'],
     ['/api/update', { csrfToken, target: '/tmp' }, 'INVALID_PAYLOAD'], ['/api/update', { csrfToken, url: 'https://invalid.example' }, 'INVALID_PAYLOAD'],
     ['/api/update?command=test', { csrfToken }, 'INVALID_QUERY'], ['/api/update?token=a&token=b', { csrfToken }, 'INVALID_QUERY'],
@@ -301,12 +376,14 @@ test('only one update enters at a time, errors release the lock and the updater 
 test('browser preview persists only until close, serves no host bridge and never invokes either mutating action', async t => {
   const { calls, get, base } = await fixture(t, { preview: true, token: '' });
   assert.equal(await (await get('/preload.js')).text(), '');
-  const { csrfToken, install: info, settings, runtime, guard, updateCheck } = await (await get('/api/state')).json();
+  const { csrfToken, install: info, settings, runtime, guard, updateCheck, orchestratorMode, orchestrator } = await (await get('/api/state')).json();
   assert.equal(info.canUpdate, false);
   assert.equal(info.reasonCode, 'PREVIEW_MODE');
   assert.deepEqual(runtime, { hasHydrogen: true, capabilitySource: 'preview', hydrogenId: null });
   assert.deepEqual(guard, { mode: 'enforce', lite: false, taskTierOverride: null });
   assert.deepEqual(updateCheck, { latestVersion: null, releaseUrl: null, checkedAt: null });
+  assert.equal(orchestratorMode, 'coexist');
+  assert.deepEqual(orchestrator, defaultOrch);
   assert.deepEqual(settings, defaults);
   const next = { model: 'pro', taskTier: 'L' };
   const r = await get('/api/settings', asPost({ csrfToken, ...next }, { Origin: base }));
@@ -461,4 +538,103 @@ test('native /api/state exposes runtime capabilities, updateCheck metadata and s
 
   child.kill('SIGTERM');
   await closed;
+});
+
+test('POST /api/settings supports model-only legacy payload and orchestratorMode coexist/lite-full', async t => {
+  const { calls, get } = await fixture(t);
+  const { csrfToken } = await (await get('/api/state')).json();
+
+  const modelOnly = await get('/api/settings', asPost({ csrfToken, model: 'flash' }, auth));
+  assert.equal(modelOnly.status, 200);
+  assert.deepEqual(await modelOnly.json(), { ok: true, settings: { model: 'flash', taskTier: 'auto' }, overrides });
+  assert.deepEqual(calls.write, [{ model: 'flash' }]);
+  assert.deepEqual(calls.writeTaskTier, []);
+  assert.deepEqual(calls.writeOrchMode, []);
+
+  const withOrch = await get('/api/settings', asPost({
+    csrfToken,
+    model: 'inherit',
+    taskTier: 'L',
+    orchestratorMode: 'lite-full',
+  }, auth));
+  assert.equal(withOrch.status, 200);
+  assert.deepEqual(await withOrch.json(), {
+    ok: true,
+    settings: { model: 'inherit', taskTier: 'L' },
+    orchestratorMode: 'lite-full',
+    overrides,
+  });
+  assert.deepEqual(calls.writeOrchMode, ['lite-full']);
+  const state = await (await get('/api/state')).json();
+  assert.equal(state.orchestratorMode, 'lite-full');
+});
+
+test('GET /api/state aggregates runtimeStatus orchestrator, routeFallback and telemetry safely', async t => {
+  const runtimeStatus = {
+    orchestrator: { active: true, source: 'model-name', model: 'Orchestrator (Neon)', policy: 'coexist', conv: 'conv-123' },
+    routeFallback: { active: true, from: 'flash', to: 'inherit', reason: 'invalid model', at: 12345 },
+    updatedAt: 12345,
+  };
+  const { get } = await fixture(t, {
+    actions: {
+      readRuntimeStatus: () => runtimeStatus,
+      summarizeTelemetry() { throw new Error('corrupt telemetry'); },
+    },
+  });
+  const state = await (await get('/api/state')).json();
+  assert.equal(state.guard.lite, true);
+  assert.equal(state.orchestrator.active, true);
+  assert.equal(state.orchestrator.source, 'model-name');
+  assert.equal(state.orchestrator.model, 'Orchestrator (Neon)');
+  assert.deepEqual(state.routeFallback, runtimeStatus.routeFallback);
+  assert.equal(state.telemetry.days, 7);
+  assert.equal(state.telemetry.recent7d.totalOffloaded, 0);
+});
+
+test('emergency POST endpoints (/api/bypass-turn, /api/clean-locks, /api/reset-fallback) enforce auth, CSRF and exactKeys', async t => {
+  const { calls, get } = await fixture(t);
+  const { csrfToken } = await (await get('/api/state')).json();
+
+  for (const [path, body] of [
+    ['/api/bypass-turn', { csrfToken, action: 'arm' }],
+    ['/api/clean-locks', { csrfToken, includeBatchClaims: false }],
+    ['/api/reset-fallback', { csrfToken }],
+  ]) {
+    await errorResponse(await get(path, asPost(body)), 401, 'UNAUTHORIZED');
+    await errorResponse(await get(path, asPost({ ...body, csrfToken: 'wrong' }, auth)), 403, 'INVALID_CSRF');
+  }
+
+  await errorResponse(await get('/api/bypass-turn', asPost({ csrfToken, action: 'bad' }, auth)), 400, 'INVALID_ACTION');
+  await errorResponse(await get('/api/bypass-turn', asPost({ csrfToken, action: 'arm', extra: 1 }, auth)), 400, 'INVALID_PAYLOAD');
+  await errorResponse(await get('/api/clean-locks', asPost({ csrfToken, includeBatchClaims: 'yes' }, auth)), 400, 'INVALID_PAYLOAD');
+  await errorResponse(await get('/api/clean-locks', asPost({ csrfToken, extra: true }, auth)), 400, 'INVALID_PAYLOAD');
+  await errorResponse(await get('/api/reset-fallback', asPost({ csrfToken, extra: true }, auth)), 400, 'INVALID_PAYLOAD');
+
+  const armRes = await get('/api/bypass-turn', asPost({ csrfToken, action: 'arm' }, auth));
+  assert.equal(armRes.status, 200);
+  const armJson = await armRes.json();
+  assert.equal(armJson.ok, true);
+  assert.equal(armJson.bypassTurn.armed, true);
+  assert.equal(calls.bypassArm, 1);
+
+  const clearRes = await get('/api/bypass-turn', asPost({ csrfToken, action: 'clear' }, auth));
+  assert.equal(clearRes.status, 200);
+  const clearJson = await clearRes.json();
+  assert.equal(clearJson.ok, true);
+  assert.equal(clearJson.bypassTurn.armed, false);
+  assert.equal(calls.bypassClear, 1);
+
+  const cleanRes = await get('/api/clean-locks', asPost({ csrfToken, includeBatchClaims: true }, auth));
+  assert.equal(cleanRes.status, 200);
+  const cleanJson = await cleanRes.json();
+  assert.equal(cleanJson.ok, true);
+  assert.equal(cleanJson.result.removedLocks, 2);
+  assert.equal(cleanJson.result.clearedClaimSessions, 1);
+  assert.deepEqual(cleanJson.lockHealth, defaultLocks);
+  assert.deepEqual(calls.cleanLocks, [{ includeBatchClaims: true }]);
+
+  const resetRes = await get('/api/reset-fallback', asPost({ csrfToken }, auth));
+  assert.equal(resetRes.status, 200);
+  assert.deepEqual(await resetRes.json(), { ok: true, result: { cleared: true, clearedSessions: 1 }, routeFallback: null });
+  assert.equal(calls.resetFallback, 1);
 });

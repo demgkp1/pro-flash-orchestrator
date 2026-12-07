@@ -5,6 +5,7 @@
   const $ = id => document.getElementById(id);
   const MODELS = ['auto', 'flash_lite', 'flash', 'pro', 'inherit'];
   const TASK_TIERS = ['auto', 'S', 'M', 'L', 'XL'];
+  const ORCH_MODES = ['coexist', 'lite-full'];
   const INSTALL_KIND_KEYS = {
     global: 'installKind.global',
     workspace: 'installKind.workspace',
@@ -41,6 +42,8 @@
   let release = null;
   let loadError = null;
   let settingsStatus = null; // { key, tone, error? } | null
+  let emergencyStatus = null; // { key, vars?, tone?, error? } | null
+  let roiScope = 'recent7d';
   let copyTimer = null;
   let copiedPath = false;
 
@@ -48,12 +51,15 @@
   const text = value => typeof value === 'string' && value.trim() !== '';
   const isModel = model => typeof model === 'string' && MODELS.includes(model);
   const isTaskTier = tier => typeof tier === 'string' && TASK_TIERS.includes(tier);
+  const isOrchMode = mode => typeof mode === 'string' && ORCH_MODES.includes(mode);
   const isOverride = model => model === null || (model !== 'auto' && isModel(model));
   const versionLabel = version => /^v/i.test(version) ? version : `v${version}`;
   const normalizeVersion = version => text(version) ? version.trim().replace(/^v/i, '') : '';
 
   const modelRadios = () => [...document.querySelectorAll('input[name="model"]')];
   const tierRadios = () => [...document.querySelectorAll('input[name="taskTier"]')];
+  const orchModeButtons = () => [...document.querySelectorAll('#orchestrator-mode button[data-orch-mode]')];
+  const roiScopeButtons = () => [...document.querySelectorAll('#roi-scope button[data-roi-scope]')];
   const thumbRafs = new WeakMap();
 
   function syncSegmentedThumb(group) {
@@ -197,7 +203,9 @@
 
   const dirtyCount = () => {
     if (!state || !draft) return 0;
-    return Number(draft.model !== state.settings.model) + Number(draft.taskTier !== state.settings.taskTier);
+    return Number(draft.model !== state.settings.model)
+      + Number(draft.taskTier !== state.settings.taskTier)
+      + Number(draft.orchestratorMode !== state.orchestratorMode);
   };
   const isDirty = () => dirtyCount() > 0;
   const editable = () => !!state && !busy && release?.status !== 'updated';
@@ -256,6 +264,153 @@
     else if (guard.lite) guardKey = 'effective.guardLite';
 
     write('effective-policy', t('effective.policyLine', { tierPart, guardPart: t(guardKey) }));
+
+    const orch = state.orchestrator;
+    const orchActive = Boolean(orch?.active || guard.lite);
+    const orchBadge = $('orch-badge');
+    if (orchBadge) {
+      orchBadge.hidden = !orchActive;
+      if (orchActive) {
+        const policy = orch?.policy === 'lite-full' ? 'lite-full' : 'coexist';
+        orchBadge.dataset.policy = policy;
+        const badgeLabel = t(policy === 'lite-full' ? 'orch.badgeLiteFull' : 'orch.badgeCoexist');
+        const details = [text(orch?.source) ? orch.source : null, text(orch?.model) ? orch.model : null].filter(Boolean).join(' · ');
+        orchBadge.textContent = details ? t('orch.badgeMeta', { badge: badgeLabel, details }) : badgeLabel;
+      }
+    }
+
+    const fb = state.routeFallback;
+    const fbBanner = $('route-fallback-banner');
+    if (fbBanner) {
+      const fbActive = Boolean(fb?.active);
+      fbBanner.hidden = !fbActive;
+      if (fbActive) {
+        const from = text(fb.from) ? fb.from : 'flash';
+        const msg = text(fb.reason)
+          ? t('fallback.banner', { from, reason: fb.reason })
+          : t('fallback.bannerNoReason', { from });
+        write('route-fallback-text', msg);
+      }
+      if ($('reset-fallback')) $('reset-fallback').disabled = !editable() || !fbActive;
+    }
+  }
+
+  function renderOrchModeDesc() {
+    if (!state || !draft) {
+      write('orchestrator-mode-desc', t('orchMode.desc.pending'));
+      return;
+    }
+    const envMode = text(state.orchestratorModeEnvOverride) ? state.orchestratorModeEnvOverride : null;
+    const activeMode = draft.orchestratorMode === 'lite-full' ? 'lite-full' : 'coexist';
+    const desc = t(activeMode === 'lite-full' ? 'orchMode.desc.liteFull' : 'orchMode.desc.coexist');
+    if (envMode && isOrchMode(envMode)) {
+      const envDesc = t(envMode === 'lite-full' ? 'orchMode.desc.liteFull' : 'orchMode.desc.coexist');
+      write('orchestrator-mode-desc', t('orchMode.desc.envOverride', { mode: envMode, desc: envDesc }));
+    } else {
+      write('orchestrator-mode-desc', desc);
+    }
+  }
+
+  function formatTokens(n) {
+    const num = Number(n) || 0;
+    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+    if (num >= 10_000) return `${(num / 1000).toFixed(1)}k`;
+    return num.toLocaleString('en-US');
+  }
+
+  function renderTelemetry() {
+    for (const btn of roiScopeButtons()) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.roiScope === roiScope));
+    }
+    const bucket = state?.telemetry?.[roiScope] || state?.telemetry?.recent7d || null;
+    if (!bucket) {
+      write('roi-offloaded', '0');
+      write('roi-offloaded-sub', '—');
+      write('roi-blocked', '0');
+      write('roi-blocked-sub', '—');
+      write('roi-glue', '0');
+      write('roi-glue-sub', '—');
+      write('roi-tokens', '0');
+      write('roi-friction', '—');
+      if ($('friction-hint')) $('friction-hint').hidden = true;
+      return;
+    }
+    const offloaded = Number(bucket.totalOffloaded) || (Number(bucket.researchDispatched || 0) + Number(bucket.selfDispatched || 0));
+    const blocked = Number(bucket.dumpsBlocked || 0) + Number(bucket.shellBypassBlocked || 0)
+      + Number(bucket.thrashBlocked || 0) + Number(bucket.buildBlocked || 0);
+    const rate = Math.round(Number(bucket.frictionRate || 0));
+    write('roi-offloaded', String(offloaded));
+    write('roi-offloaded-sub', t('telemetry.offloadedSub', {
+      research: Number(bucket.researchDispatched || 0),
+      self: Number(bucket.selfDispatched || 0),
+    }));
+    write('roi-blocked', String(blocked));
+    write('roi-blocked-sub', t('telemetry.blockedSub', {
+      dumps: Number(bucket.dumpsBlocked || 0),
+      shell: Number(bucket.shellBypassBlocked || 0),
+      thrash: Number(bucket.thrashBlocked || 0),
+    }));
+    write('roi-glue', String(Number(bucket.glueExempted || 0)));
+    write('roi-glue-sub', t('telemetry.glueSub', {
+      direct: Number(bucket.directBypasses || 0),
+      fallback: Number(bucket.routeFallbacks || 0),
+    }));
+    write('roi-tokens', formatTokens(bucket.estimatedTokensSaved || 0));
+    write('roi-friction', t('telemetry.frictionSub', {
+      rate,
+      denied: Number(bucket.totalDenied || 0),
+      total: Number(bucket.totalAllowed || 0) + Number(bucket.totalDenied || 0),
+    }));
+    const hintEl = $('friction-hint');
+    if (hintEl) {
+      hintEl.hidden = !bucket.frictionHint;
+      if (bucket.frictionHint) write('friction-hint', t('telemetry.frictionHint', { rate }));
+    }
+  }
+
+  function renderEmergency() {
+    const canAct = editable();
+    const bt = state?.bypassTurn;
+    const armed = Boolean(bt?.armed && Number(bt?.remainingMs || 0) > 0);
+    const bypassBtn = $('bypass-turn-btn');
+    if (bypassBtn) {
+      bypassBtn.disabled = !canAct;
+      bypassBtn.classList.toggle('armed', armed);
+      const mins = Math.max(1, Math.ceil(Number(bt?.remainingMs || 0) / 60000));
+      write('bypass-turn-label', armed ? t('emergency.bypassArmed', { mins }) : t('emergency.bypassArm'));
+    }
+
+    const lh = state?.lockHealth;
+    const cleanBtn = $('clean-locks-btn');
+    if (cleanBtn) {
+      cleanBtn.disabled = !canAct;
+      write('clean-locks-label', t('emergency.cleanLocks', { count: Number(lh?.totalLocks || 0) }));
+    }
+    if ($('lock-health-desc')) {
+      if (!state || !lh) {
+        write('lock-health-desc', t('emergency.locksPending'));
+      } else {
+        write('lock-health-desc', t('emergency.locksSummary', {
+          total: Number(lh.totalLocks || 0),
+          stale: Number(lh.staleLocks || 0),
+          build: t(lh.buildLockActive ? 'emergency.buildActive' : 'emergency.buildIdle'),
+          claims: Number(lh.activeBatchClaimsSessions || 0),
+        }));
+      }
+    }
+    const emEl = $('emergency-feedback');
+    if (emEl) {
+      if (emergencyStatus) {
+        const msg = emergencyStatus.key === 'feedback.actionFailed'
+          ? t('feedback.actionFailed', { message: resolveError(emergencyStatus.error) })
+          : t(emergencyStatus.key, emergencyStatus.vars);
+        emEl.hidden = false;
+        write('emergency-feedback', msg, emergencyStatus.tone || '');
+      } else {
+        emEl.hidden = true;
+        write('emergency-feedback', '', '');
+      }
+    }
   }
 
   function renderModelDesc() {
@@ -383,6 +538,10 @@
       radio.disabled = !canEdit;
       radio.checked = !!draft && radio.value === draft.taskTier;
     }
+    for (const btn of orchModeButtons()) {
+      btn.disabled = !canEdit;
+      btn.setAttribute('aria-pressed', String(!!draft && btn.dataset.orchMode === draft.orchestratorMode));
+    }
     syncAllThumbs();
 
     if (state) {
@@ -398,6 +557,9 @@
     renderEffectiveStatus();
     renderModelDesc();
     renderTaskTierDesc();
+    renderOrchModeDesc();
+    renderTelemetry();
+    renderEmergency();
     renderOverrides();
     renderInstallMeta();
 
@@ -523,10 +685,18 @@
         runtime: data.runtime || null,
         guard: data.guard || null,
         updateCheck: data.updateCheck || null,
+        orchestratorMode: isOrchMode(data.orchestratorMode) ? data.orchestratorMode : 'coexist',
+        orchestratorModeEnvOverride: text(data.orchestratorModeEnvOverride) ? data.orchestratorModeEnvOverride : null,
+        orchestrator: data.orchestrator || null,
+        routeFallback: data.routeFallback || null,
+        bypassTurn: data.bypassTurn || null,
+        lockHealth: data.lockHealth || null,
+        telemetry: data.telemetry || null,
       };
-      draft = { ...config.settings };
+      draft = { ...config.settings, orchestratorMode: state.orchestratorMode };
       $('connection').hidden = true;
       settingsStatus = null;
+      emergencyStatus = null;
     } catch (err) {
       loadError = toErrorInfo(err);
       $('connection').dataset.tone = 'error';
@@ -589,15 +759,32 @@
     settingsStatus = null;
     render();
   });
+  for (const btn of orchModeButtons()) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.orchMode;
+      if (!editable() || !isOrchMode(next)) return;
+      draft = { ...draft, orchestratorMode: next };
+      settingsStatus = null;
+      render();
+    });
+  }
+  for (const btn of roiScopeButtons()) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.roiScope;
+      if (next !== 'latestSession' && next !== 'recent7d') return;
+      roiScope = next;
+      renderTelemetry();
+    });
+  }
   $('reset').addEventListener('click', () => {
     if (!editable()) return;
-    draft = { model: 'auto', taskTier: 'auto' };
+    draft = { model: 'auto', taskTier: 'auto', orchestratorMode: state.orchestratorMode };
     settingsStatus = isDirty() ? null : { key: 'feedback.resetClean', tone: '' };
     render();
   });
   $('discard').addEventListener('click', () => {
     if (!editable()) return;
-    draft = { ...state.settings };
+    draft = { ...state.settings, orchestratorMode: state.orchestratorMode };
     settingsStatus = { key: 'feedback.discarded', tone: '' };
     render();
     const checked = modelRadios().find(r => r.checked) || modelRadios()[0];
@@ -609,16 +796,90 @@
     settingsStatus = { key: 'feedback.saving', tone: 'busy' };
     render();
     try {
-      const config = readSettings(await request('/api/settings', {
+      const payload = {
         csrfToken: state.csrfToken,
         model: draft.model,
         taskTier: draft.taskTier,
-      }));
+      };
+      if (draft.orchestratorMode !== state.orchestratorMode) {
+        payload.orchestratorMode = draft.orchestratorMode;
+      }
+      const resData = await request('/api/settings', payload);
+      const config = readSettings(resData);
       Object.assign(state, config);
-      draft = { ...config.settings };
+      if (isOrchMode(resData.orchestratorMode)) {
+        state.orchestratorMode = resData.orchestratorMode;
+      }
+      draft = { ...config.settings, orchestratorMode: state.orchestratorMode };
       settingsStatus = { key: standalone ? 'feedback.savedPreview' : 'feedback.saved', tone: 'ok' };
     } catch (err) {
       settingsStatus = { key: 'feedback.saveFailed', error: toErrorInfo(err), tone: 'error' };
+    } finally {
+      busy = '';
+      render();
+    }
+  });
+  $('reset-fallback')?.addEventListener('click', async () => {
+    if (!editable()) return;
+    busy = 'action';
+    emergencyStatus = null;
+    render();
+    try {
+      const res = await request('/api/reset-fallback', { csrfToken: state.csrfToken });
+      state.routeFallback = res.routeFallback ?? null;
+      emergencyStatus = {
+        key: 'feedback.fallbackReset',
+        vars: { count: Number(res.result?.clearedSessions || 0) },
+        tone: 'ok',
+      };
+    } catch (err) {
+      emergencyStatus = { key: 'feedback.actionFailed', error: toErrorInfo(err), tone: 'error' };
+    } finally {
+      busy = '';
+      render();
+    }
+  });
+  $('bypass-turn-btn')?.addEventListener('click', async () => {
+    if (!editable()) return;
+    const armed = Boolean(state?.bypassTurn?.armed && Number(state?.bypassTurn?.remainingMs || 0) > 0);
+    const action = armed ? 'clear' : 'arm';
+    busy = 'action';
+    emergencyStatus = null;
+    render();
+    try {
+      const res = await request('/api/bypass-turn', { csrfToken: state.csrfToken, action });
+      state.bypassTurn = res.bypassTurn || null;
+      if (action === 'arm') {
+        const mins = Math.max(1, Math.ceil(Number(state.bypassTurn?.remainingMs || 600000) / 60000));
+        emergencyStatus = { key: 'emergency.bypassArmedToast', vars: { mins }, tone: 'ok' };
+      } else {
+        emergencyStatus = { key: 'emergency.bypassClearedToast', tone: '' };
+      }
+    } catch (err) {
+      emergencyStatus = { key: 'feedback.actionFailed', error: toErrorInfo(err), tone: 'error' };
+    } finally {
+      busy = '';
+      render();
+    }
+  });
+  $('clean-locks-btn')?.addEventListener('click', async () => {
+    if (!editable()) return;
+    busy = 'action';
+    emergencyStatus = null;
+    render();
+    try {
+      const res = await request('/api/clean-locks', { csrfToken: state.csrfToken, includeBatchClaims: false });
+      if (res.lockHealth) state.lockHealth = res.lockHealth;
+      emergencyStatus = {
+        key: 'emergency.locksCleanedToast',
+        vars: {
+          removed: Number(res.result?.removedLocks || 0),
+          remaining: Number(res.result?.remainingLocks ?? res.lockHealth?.totalLocks ?? 0),
+        },
+        tone: 'ok',
+      };
+    } catch (err) {
+      emergencyStatus = { key: 'feedback.actionFailed', error: toErrorInfo(err), tone: 'error' };
     } finally {
       busy = '';
       render();

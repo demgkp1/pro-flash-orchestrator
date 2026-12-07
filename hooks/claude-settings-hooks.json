@@ -63,6 +63,18 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Task|Agent|Bash|invoke_subagent|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node <plugin_dir>/scripts/post-tool-use.mjs",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

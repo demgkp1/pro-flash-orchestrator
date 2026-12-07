@@ -7,17 +7,28 @@ import { fileURLToPath } from 'node:url';
 import {
   CAPABILITIES_FILE,
   INVOCABLE_SUBAGENT_MODELS,
+  ORCHESTRATOR_MODE_CHOICES,
   PLUGIN_VERSION,
   TASK_TIER_CHOICES,
   TIER_ORDER,
   UPDATE_CHECK_FILE,
+  armBypassTurn,
+  cleanStaleLocks,
+  clearBypassTurn,
+  clearRouteFallbackStatus,
   currentMode,
+  inspectLocks,
   panelModelOverrides,
+  readBypassTurn,
+  readOrchestratorModeSetting,
   readPanelSettings,
+  readRuntimeStatus,
   readTaskTierSetting,
+  writeOrchestratorModeSetting,
   writePanelSettings,
   writeTaskTierSetting,
 } from '../../scripts/lib.mjs';
+import * as reportMod from '../../scripts/report.mjs';
 import { inspectPanelInstall, updateFromPanel } from '../../scripts/update.mjs';
 
 const LOOPBACK = '127.0.0.1';
@@ -29,12 +40,75 @@ const ASSETS = new Map([
   ['/i18n.js', ['i18n.js', 'application/javascript']],
   ['/style.css', ['style.css', 'text/css']],
 ]);
-const API_METHODS = new Map([['/api/state', 'GET'], ['/api/settings', 'POST'], ['/api/update', 'POST']]);
+const API_METHODS = new Map([
+  ['/api/state', 'GET'],
+  ['/api/settings', 'POST'],
+  ['/api/update', 'POST'],
+  ['/api/bypass-turn', 'POST'],
+  ['/api/clean-locks', 'POST'],
+  ['/api/reset-fallback', 'POST'],
+]);
+const DEFAULT_BYPASS_TURN = Object.freeze({
+  armed: false,
+  armedAt: 0,
+  expiresAt: 0,
+  remainingMs: 0,
+  source: '',
+});
+const DEFAULT_LOCK_HEALTH = Object.freeze({
+  totalLocks: 0,
+  staleLocks: 0,
+  buildLockActive: false,
+  activeBatchClaimsSessions: 0,
+});
+function emptyTelemetryBucket() {
+  return {
+    readsAllowed: 0,
+    readsDenied: 0,
+    readsSliced: 0,
+    writesAllowed: 0,
+    writesDenied: 0,
+    glueExempted: 0,
+    researchDispatched: 0,
+    selfDispatched: 0,
+    totalOffloaded: 0,
+    dumpsBlocked: 0,
+    shellBypassBlocked: 0,
+    thrashBlocked: 0,
+    buildBlocked: 0,
+    routeFallbacks: 0,
+    directBypasses: 0,
+    estimatedBytesSaved: 0,
+    estimatedTokensSaved: 0,
+    totalAllowed: 0,
+    totalDenied: 0,
+    frictionRate: 0,
+    frictionHint: false,
+  };
+}
+function emptyTelemetry(days = 7) {
+  return {
+    days,
+    totals: emptyTelemetryBucket(),
+    recent7d: emptyTelemetryBucket(),
+    latestSession: emptyTelemetryBucket(),
+  };
+}
 const installed = {
   readPanelSettings,
   writePanelSettings,
   readTaskTierSetting,
   writeTaskTierSetting,
+  readOrchestratorModeSetting,
+  writeOrchestratorModeSetting,
+  readBypassTurn,
+  armBypassTurn,
+  clearBypassTurn,
+  readRuntimeStatus,
+  clearRouteFallbackStatus,
+  inspectLocks,
+  cleanStaleLocks,
+  summarizeTelemetry: (opts) => (typeof reportMod.summarizeTelemetry === 'function' ? reportMod.summarizeTelemetry(opts) : null),
   panelModelOverrides,
   inspectPanelInstall,
   updateFromPanel,
@@ -65,6 +139,14 @@ function matchesSecret(input, secret) {
   if (typeof input !== 'string' || !secret) return false;
   const a = Buffer.from(input), b = Buffer.from(secret);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+function safeSync(fn, fallback) {
+  try {
+    const val = fn();
+    return val === undefined ? fallback : val;
+  } catch {
+    return fallback;
+  }
 }
 
 async function readJsonObject(file) {
@@ -106,12 +188,39 @@ async function readUpdateCheckInfo(preview) {
   };
 }
 
-function readGuardInfo(preview) {
+function resolveOrchestratorInfo(preview, runtimeStatus, orchestratorMode) {
+  if (preview) {
+    return { active: false, source: null, model: null, policy: orchestratorMode };
+  }
+  const envActive = process.env.PRO_NATIVE_ORCHESTRATOR === '1';
+  const rtOrch = runtimeStatus?.orchestrator && typeof runtimeStatus.orchestrator === 'object'
+    ? runtimeStatus.orchestrator
+    : null;
+  const active = envActive || Boolean(rtOrch?.active);
+  const source = typeof rtOrch?.source === 'string' && rtOrch.source.trim()
+    ? rtOrch.source.trim()
+    : (envActive ? 'env' : null);
+  const model = typeof rtOrch?.model === 'string' && rtOrch.model.trim() ? rtOrch.model.trim() : null;
+  const envMode = String(process.env.PRO_ORCHESTRATOR_MODE || '').trim().toLowerCase();
+  const policy = ORCHESTRATOR_MODE_CHOICES.includes(envMode)
+    ? envMode
+    : (ORCHESTRATOR_MODE_CHOICES.includes(rtOrch?.policy) ? rtOrch.policy : orchestratorMode);
+  return {
+    active,
+    source,
+    model,
+    policy,
+    ...(rtOrch?.conv ? { conv: rtOrch.conv } : {}),
+    ...(rtOrch?.updatedAt ? { updatedAt: rtOrch.updatedAt } : {}),
+  };
+}
+
+function readGuardInfo(preview, orchestrator) {
   if (preview) return { mode: 'enforce', lite: false, taskTierOverride: null };
   const rawEnvTier = String(process.env.PRO_TASK_TIER || '').trim().toUpperCase();
   return {
     mode: currentMode(),
-    lite: process.env.PRO_NATIVE_ORCHESTRATOR === '1',
+    lite: process.env.PRO_NATIVE_ORCHESTRATOR === '1' || Boolean(orchestrator?.active),
     taskTierOverride: TIER_ORDER.includes(rawEnvTier) ? rawEnvTier : null,
   };
 }
@@ -153,6 +262,13 @@ async function readInput(req) {
 function exactKeys(data, keys) {
   if (Object.keys(data).length !== keys.length || !keys.every(k => Object.hasOwn(data, k))) reject(400, 'INVALID_PAYLOAD', '请求字段无效。');
 }
+function checkSettingsPayload(data) {
+  const allowed = new Set(['csrfToken', 'model', 'taskTier', 'orchestratorMode']);
+  const keys = Object.keys(data);
+  if (!Object.hasOwn(data, 'csrfToken') || !Object.hasOwn(data, 'model') || !keys.every(k => allowed.has(k))) {
+    reject(400, 'INVALID_PAYLOAD', '请求字段无效。');
+  }
+}
 function json(res, status, value) {
   const body = JSON.stringify(value);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -165,10 +281,22 @@ function panelHandler({ preview, uiToken, actions }) {
     ...actions,
     readTaskTierSetting: actions?.readTaskTierSetting ?? installed.readTaskTierSetting,
     writeTaskTierSetting: actions?.writeTaskTierSetting ?? installed.writeTaskTierSetting,
+    readOrchestratorModeSetting: actions?.readOrchestratorModeSetting ?? installed.readOrchestratorModeSetting,
+    writeOrchestratorModeSetting: actions?.writeOrchestratorModeSetting ?? installed.writeOrchestratorModeSetting,
+    readBypassTurn: actions?.readBypassTurn ?? installed.readBypassTurn,
+    armBypassTurn: actions?.armBypassTurn ?? installed.armBypassTurn,
+    clearBypassTurn: actions?.clearBypassTurn ?? installed.clearBypassTurn,
+    readRuntimeStatus: actions?.readRuntimeStatus ?? installed.readRuntimeStatus,
+    clearRouteFallbackStatus: actions?.clearRouteFallbackStatus ?? installed.clearRouteFallbackStatus,
+    inspectLocks: actions?.inspectLocks ?? installed.inspectLocks,
+    cleanStaleLocks: actions?.cleanStaleLocks ?? installed.cleanStaleLocks,
+    summarizeTelemetry: actions?.summarizeTelemetry ?? installed.summarizeTelemetry,
   };
   const csrfToken = randomBytes(32).toString('base64url');
   let memorySettings;
   let previewTaskTier = 'auto';
+  let previewOrchestratorMode = 'coexist';
+  let previewBypassTurn = { ...DEFAULT_BYPASS_TURN };
   let updating = false;
   async function inspect() {
     const raw = await resolvedActions.inspectPanelInstall(); // local manifest only
@@ -204,19 +332,56 @@ function panelHandler({ preview, uiToken, actions }) {
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       if ([...query.keys()].some(k => k !== 'token') || query.getAll('token').length > 1) reject(400, 'INVALID_QUERY', '接口不接受查询参数。');
       if (method === 'GET') {
-        const [install, panelSettings, taskTierSetting, overrides, runtime, updateCheck] = await Promise.all([
+        const [install, panelSettings, taskTierSetting, overrides, runtime, updateCheck, runtimeStatus] = await Promise.all([
           inspect(),
           memorySettings ?? resolvedActions.readPanelSettings(),
           preview ? { tier: previewTaskTier } : resolvedActions.readTaskTierSetting(),
           resolvedActions.panelModelOverrides(),
           readRuntimeInfo(preview),
           readUpdateCheckInfo(preview),
+          preview ? null : Promise.resolve(safeSync(() => resolvedActions.readRuntimeStatus(), null)),
         ]);
         const settings = {
           model: panelSettings.model,
           taskTier: taskTierSetting?.tier ?? 'auto',
         };
-        json(res, 200, { version: install.version || PLUGIN_VERSION, settings, overrides, install, runtime, guard: readGuardInfo(preview), updateCheck, csrfToken });
+        const orchestratorMode = preview
+          ? previewOrchestratorMode
+          : safeSync(() => resolvedActions.readOrchestratorModeSetting(), 'coexist');
+        const orchestratorModeEnvOverride = preview ? null : (process.env.PRO_ORCHESTRATOR_MODE || null);
+        const orchestrator = resolveOrchestratorInfo(preview, runtimeStatus, orchestratorMode);
+        const routeFallback = preview
+          ? null
+          : (runtimeStatus?.routeFallback && typeof runtimeStatus.routeFallback === 'object' ? runtimeStatus.routeFallback : null);
+        const bypassTurn = preview
+          ? (previewBypassTurn.armed && previewBypassTurn.expiresAt > Date.now()
+            ? { ...previewBypassTurn, remainingMs: Math.max(0, previewBypassTurn.expiresAt - Date.now()) }
+            : (previewBypassTurn = { ...DEFAULT_BYPASS_TURN }))
+          : safeSync(() => resolvedActions.readBypassTurn(), { ...DEFAULT_BYPASS_TURN });
+        const lockHealth = preview
+          ? { ...DEFAULT_LOCK_HEALTH }
+          : safeSync(() => resolvedActions.inspectLocks(), { ...DEFAULT_LOCK_HEALTH });
+        const telemetry = preview
+          ? emptyTelemetry(7)
+          : safeSync(() => resolvedActions.summarizeTelemetry({ days: 7 }) ?? emptyTelemetry(7), emptyTelemetry(7));
+        json(res, 200, {
+          version: install.version || PLUGIN_VERSION,
+          settings,
+          overrides,
+          install,
+          runtime,
+          guard: readGuardInfo(preview, orchestrator),
+          updateCheck,
+          orchestratorMode,
+          orchestratorModeChoices: ORCHESTRATOR_MODE_CHOICES,
+          orchestratorModeEnvOverride,
+          orchestrator,
+          routeFallback,
+          bypassTurn,
+          lockHealth,
+          telemetry,
+          csrfToken,
+        });
         return;
       }
       // Older hosts may omit the UI token. Keep the caller checks above and
@@ -225,23 +390,90 @@ function panelHandler({ preview, uiToken, actions }) {
       const data = await readInput(req);
       if (!matchesSecret(data.csrfToken, csrfToken)) reject(403, 'INVALID_CSRF', '面板令牌无效，请刷新后重试。');
       if (path === '/api/settings') {
-        exactKeys(data, ['csrfToken', 'model', 'taskTier']);
-        const { model, taskTier } = data;
+        checkSettingsPayload(data);
+        const { model } = data;
+        const hasTaskTier = Object.hasOwn(data, 'taskTier');
+        const hasOrchMode = Object.hasOwn(data, 'orchestratorMode');
         if (model !== 'auto' && !INVOCABLE_SUBAGENT_MODELS.has(model)) reject(400, 'INVALID_MODEL', '未知的子代理档位。');
-        if (typeof taskTier !== 'string' || !TASK_TIER_CHOICES.includes(taskTier)) reject(400, 'INVALID_TASK_TIER', '未知的任务规模档位。');
+        if (hasTaskTier && (typeof data.taskTier !== 'string' || !TASK_TIER_CHOICES.includes(data.taskTier))) reject(400, 'INVALID_TASK_TIER', '未知的任务规模档位。');
+        if (hasOrchMode && (typeof data.orchestratorMode !== 'string' || !ORCHESTRATOR_MODE_CHOICES.includes(data.orchestratorMode))) {
+          reject(400, 'INVALID_ORCHESTRATOR_MODE', '未知的原生编排共存策略。');
+        }
         let settings;
+        let savedOrchestratorMode;
         if (preview) {
           memorySettings = { model };
-          previewTaskTier = taskTier;
-          settings = { model, taskTier };
+          if (hasTaskTier) previewTaskTier = data.taskTier;
+          if (hasOrchMode) previewOrchestratorMode = data.orchestratorMode;
+          settings = { model, taskTier: previewTaskTier };
+          if (hasOrchMode) savedOrchestratorMode = previewOrchestratorMode;
         } else {
-          const [savedModel, savedTier] = [
-            await resolvedActions.writePanelSettings({ model }),
-            await resolvedActions.writeTaskTierSetting({ tier: taskTier }),
-          ];
-          settings = { model: savedModel.model, taskTier: savedTier.tier };
+          const savedModel = await resolvedActions.writePanelSettings({ model });
+          const savedTier = hasTaskTier
+            ? await resolvedActions.writeTaskTierSetting({ tier: data.taskTier })
+            : await resolvedActions.readTaskTierSetting();
+          if (hasOrchMode) {
+            const writtenOrch = await resolvedActions.writeOrchestratorModeSetting(data.orchestratorMode);
+            savedOrchestratorMode = writtenOrch?.mode ?? data.orchestratorMode;
+          }
+          settings = { model: savedModel.model, taskTier: savedTier?.tier ?? 'auto' };
         }
-        json(res, 200, { ok: true, settings, overrides: await resolvedActions.panelModelOverrides() });
+        const responseBody = { ok: true, settings, overrides: await resolvedActions.panelModelOverrides() };
+        if (hasOrchMode) responseBody.orchestratorMode = savedOrchestratorMode;
+        json(res, 200, responseBody);
+        return;
+      }
+      if (path === '/api/bypass-turn') {
+        exactKeys(data, ['csrfToken', 'action']);
+        const { action } = data;
+        if (action !== 'arm' && action !== 'clear') reject(400, 'INVALID_ACTION', '无效的直通控制动作。');
+        let bypassTurn;
+        if (preview) {
+          if (action === 'arm') {
+            const now = Date.now();
+            const ttl = 10 * 60 * 1000;
+            previewBypassTurn = { armed: true, armedAt: now, expiresAt: now + ttl, remainingMs: ttl, source: 'preview' };
+          } else {
+            previewBypassTurn = { ...DEFAULT_BYPASS_TURN };
+          }
+          bypassTurn = { ...previewBypassTurn };
+        } else if (action === 'arm') {
+          bypassTurn = await resolvedActions.armBypassTurn({ source: 'panel' });
+        } else {
+          await resolvedActions.clearBypassTurn();
+          bypassTurn = await resolvedActions.readBypassTurn();
+        }
+        json(res, 200, { ok: true, bypassTurn });
+        return;
+      }
+      if (path === '/api/clean-locks') {
+        const keys = Object.keys(data);
+        if (!Object.hasOwn(data, 'csrfToken') || !keys.every(k => k === 'csrfToken' || k === 'includeBatchClaims')) {
+          reject(400, 'INVALID_PAYLOAD', '请求字段无效。');
+        }
+        if (Object.hasOwn(data, 'includeBatchClaims') && typeof data.includeBatchClaims !== 'boolean') {
+          reject(400, 'INVALID_PAYLOAD', '请求字段无效。');
+        }
+        const includeBatchClaims = Boolean(data.includeBatchClaims);
+        if (preview) {
+          json(res, 200, {
+            ok: true,
+            result: { removedLocks: 0, clearedClaimSessions: 0, remainingLocks: 0 },
+            lockHealth: { ...DEFAULT_LOCK_HEALTH },
+          });
+          return;
+        }
+        const result = await resolvedActions.cleanStaleLocks({ includeBatchClaims });
+        const lockHealth = await resolvedActions.inspectLocks();
+        json(res, 200, { ok: true, result, lockHealth });
+        return;
+      }
+      if (path === '/api/reset-fallback') {
+        exactKeys(data, ['csrfToken']);
+        const result = preview
+          ? { cleared: true, clearedSessions: 0 }
+          : await resolvedActions.clearRouteFallbackStatus();
+        json(res, 200, { ok: true, result, routeFallback: null });
         return;
       }
       exactKeys(data, ['csrfToken']);
@@ -263,7 +495,9 @@ function panelHandler({ preview, uiToken, actions }) {
         ? { code: 'UPDATE_FAILED', message: '更新未完成，请检查网络和本机安装目录后重试。' }
         : path === '/api/settings'
           ? { code: 'SAVE_FAILED', message: '保存失败，请检查插件数据目录的写权限。' }
-          : { code: 'INTERNAL_ERROR', message: '无法读取面板数据。' };
+          : path.startsWith('/api/') && path !== '/api/state'
+            ? { code: 'ACTION_FAILED', message: '操作执行失败，请重试。' }
+            : { code: 'INTERNAL_ERROR', message: '无法读取面板数据。' };
       json(res, error instanceof PanelError ? error.status : 500, {
         error: error instanceof PanelError ? error.message : fallback.message,
         code: error instanceof PanelError ? error.code : fallback.code,
@@ -272,7 +506,7 @@ function panelHandler({ preview, uiToken, actions }) {
   };
 }
 
-// Programmatic tests inject only these five fixed actions. Network clients can
+// Programmatic tests inject only these fixed actions. Network clients can
 // never choose a bind address, file, executable, installation target or URL.
 export async function startPanel({ port = 0, preview = true, uiToken = '', actions = installed } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new TypeError('Invalid panel port.');

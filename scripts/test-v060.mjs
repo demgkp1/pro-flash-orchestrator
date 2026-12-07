@@ -215,7 +215,7 @@ await test('ordinary main read and write quotas remain enforced',()=>{
 await test('Lite mode bypasses read and write counts via model name or environment',()=>{
   for(const byEnv of [false,true]) {
     const extra=byEnv?{}:{modelName:'Orchestrator (Argon)'};
-    const env=byEnv?{PRO_NATIVE_ORCHESTRATOR:'1'}:{};
+    const env={PRO_ORCHESTRATOR_MODE:'lite-full',...(byEnv?{PRO_NATIVE_ORCHESTRATOR:'1'}:{})};
     for(let i=0;i<5;i++) {
       assert.equal(decision(hook('guard-read-file.mjs',read('lite-read-'+byEnv,files[i],{StartLine:1,EndLine:80},extra),env)),'allow');
       assert.equal(decision(hook('guard-write-file.mjs',base('lite-write-'+byEnv,{...extra,toolCall:{name:'write_file',args:{Path:files[i]}}}),env)),'allow');
@@ -224,12 +224,13 @@ await test('Lite mode bypasses read and write counts via model name or environme
 });
 await test('Orchestrator (Neon) enables Lite Guard Mode and exempts read and write counts',()=>{
   const extra={modelName:'Orchestrator (Neon)'};
+  const env={PRO_ORCHESTRATOR_MODE:'lite-full'};
   assert(lib.isNativeOrchestrator(extra));
   for(let i=0;i<5;i++) {
-    assert.equal(decision(hook('guard-read-file.mjs',read('neon-lite-read',files[i],{StartLine:1,EndLine:80},extra))),'allow');
-    assert.equal(decision(hook('guard-write-file.mjs',base('neon-lite-write',{...extra,toolCall:{name:'write_file',args:{Path:files[i]}}}))),'allow');
+    assert.equal(decision(hook('guard-read-file.mjs',read('neon-lite-read',files[i],{StartLine:1,EndLine:80},extra),env)),'allow');
+    assert.equal(decision(hook('guard-write-file.mjs',base('neon-lite-write',{...extra,toolCall:{name:'write_file',args:{Path:files[i]}}}),env)),'allow');
   }
-  const card=hook('session-start.mjs',base('neon-lite-card',extra));
+  const card=hook('session-start.mjs',base('neon-lite-card',extra),env);
   assert(card.injectSteps[0].systemMessage.renderInfo.markdown.includes('Lite Guard Mode'));
   assert(card.injectSteps[0].systemMessage.renderInfo.markdown.includes('豁免文件数量拦截'));
 });
@@ -244,14 +245,15 @@ await test('Lite preserves huge full-read denial, soft slicing and protected wri
 });
 await test('Lite preserves recursion, polling, contracts and command restrictions',()=>{
   const extra={modelName:'Orchestrator (Argon)'};
-  assert.equal(decision(hook('guard-subagent.mjs',dispatch('lite-sub','self',{...extra,parentConversationId:'parent'}))),'deny');
-  assert.equal(decision(hook('guard-subagent.mjs',base('lite-poll',{...extra,toolCall:{name:'manage_subagents',args:{Action:'list'}}}))),'deny');
-  assert(hook('guard-subagent.mjs',dispatch('lite-contract','self',extra)).overwrite.Prompt.includes('[PRO-CONTRACT]'));
-  assert.equal(decision(hook('guard-command.mjs',command('lite-command','git log',extra))),'deny');
-  assert.equal(decision(hook('guard-command.mjs',command('lite-dump','cat "'+big+'"',extra))),'allow','fixture is below the command dump byte limit');
-  assert.equal(decision(hook('guard-command.mjs',command('lite-dump','cat "'+minified+'"',extra))),'allow');
+  const env={PRO_ORCHESTRATOR_MODE:'lite-full'};
+  assert.equal(decision(hook('guard-subagent.mjs',dispatch('lite-sub','self',{...extra,parentConversationId:'parent'}),env)),'deny');
+  assert.equal(decision(hook('guard-subagent.mjs',base('lite-poll',{...extra,toolCall:{name:'manage_subagents',args:{Action:'list'}}}),env)),'deny');
+  assert(hook('guard-subagent.mjs',dispatch('lite-contract','self',extra),env).overwrite.Prompt.includes('[PRO-CONTRACT]'));
+  assert.equal(decision(hook('guard-command.mjs',command('lite-command','git log',extra),env)),'deny');
+  assert.equal(decision(hook('guard-command.mjs',command('lite-dump','cat "'+big+'"',extra),env)),'allow','fixture is below the command dump byte limit');
+  assert.equal(decision(hook('guard-command.mjs',command('lite-dump','cat "'+minified+'"',extra),env)),'allow');
   const hugeLog=path.join(WORKSPACE,'dump.log');fs.writeFileSync(hugeLog,'x'.repeat(500000));
-  assert.equal(decision(hook('guard-command.mjs',command('lite-dump','cat "'+hugeLog+'"',extra))),'deny');
+  assert.equal(decision(hook('guard-command.mjs',command('lite-dump','cat "'+hugeLog+'"',extra),env)),'deny');
 });
 for(const count of [1,3,5]) await test(count+' self dispatches grant exactly two audit slices each',()=>{
   const id='audit-'+count;
@@ -449,11 +451,12 @@ await test('current child command evidence suppresses missing-evidence audit rem
 });
 await test('Lite and audit suppress quantity drift, and Lite session cards describe the exemption',()=>{
   const file=path.join(TMP,'planner.jsonl');
+  const env={PRO_ORCHESTRATOR_MODE:'lite-full'};
   fs.writeFileSync(file,Array.from({length:12},(_,i)=>JSON.stringify({source:'MODEL',step_index:i,tool_calls:[{name:'write_file'}]})).join('\n')+'\n');
   seed('lite-drift',{lastUserInput:'implement modules',readsSinceDispatch:files.slice(0,5),writesSinceDispatch:files.slice(0,5)});
-  const out=hook('pre-invocation.mjs',base('lite-drift',{modelName:'Orchestrator (Argon)',transcriptPath:file}));
+  const out=hook('pre-invocation.mjs',base('lite-drift',{modelName:'Orchestrator (Argon)',transcriptPath:file}),env);
   assert(!messages(out).includes('漂移提醒'));assert(!messages(out).includes('轮次唤醒'));
-  const card=hook('session-start.mjs',base('lite-card',{modelName:'Orchestrator (Argon)'}));
+  const card=hook('session-start.mjs',base('lite-card',{modelName:'Orchestrator (Argon)'}),env);
   assert(card.injectSteps[0].systemMessage.renderInfo.markdown.includes('Lite Guard Mode'));
   assert(card.injectSteps[0].systemMessage.renderInfo.markdown.includes('豁免文件数量拦截'));
 });

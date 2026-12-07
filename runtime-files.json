@@ -13,6 +13,7 @@
     "scripts/guard-read-file.mjs",
     "scripts/guard-write-file.mjs",
     "scripts/guard-command.mjs",
+    "scripts/post-tool-use.mjs",
     "scripts/report.mjs",
     { "from": "docs/INSTALL.md", "to": "README.md" }
   ],
@@ -27,7 +28,13 @@
       "sidecars/panel/app.js",
       "sidecars/panel/i18n.js"
     ],
-    "claude": ["hooks/claude-settings-hooks.json"],
+    "claude": [
+      "hooks/claude-settings-hooks.json",
+      "adapters/claude/install.mjs",
+      "adapters/claude/doctor.mjs",
+      "adapters/claude/report.mjs",
+      "adapters/claude/README.md"
+    ],
     "codex": ["hooks/codex-hooks.json"],
     "cursor": [
       "runtime-files.json",

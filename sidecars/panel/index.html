@@ -55,7 +55,12 @@
               <span class="save-state" id="save-state" data-i18n="state.loading">读取中</span>
             </div>
             <p class="status-secondary" id="effective-policy"></p>
+            <div class="orch-badge" id="orch-badge" hidden></div>
           </div>
+        </div>
+        <div class="fallback-banner" id="route-fallback-banner" role="status" hidden>
+          <span class="fallback-copy" id="route-fallback-text"></span>
+          <button class="button small" type="button" id="reset-fallback" data-i18n="action.resetFallback">恢复自动路由</button>
         </div>
         <p class="override-banner" id="override-banner" hidden></p>
         <p class="lock-hint" id="reload-lock-hint" hidden></p>
@@ -103,6 +108,22 @@
           </div>
         </fieldset>
 
+        <fieldset class="control-fieldset" id="orchestrator-mode-fieldset">
+          <legend class="sr-only" id="orchestrator-mode-legend" data-i18n="orchMode.label">编排共存</legend>
+          <div class="row-grid control-row">
+            <div class="row-label">
+              <span class="section-label" id="orchestrator-mode-label" aria-hidden="true" data-i18n="orchMode.label">编排共存</span>
+            </div>
+            <div class="row-body">
+              <div class="segmented orch-mode-seg" id="orchestrator-mode" role="group" aria-labelledby="orchestrator-mode-legend" aria-describedby="orchestrator-mode-desc">
+                <button type="button" class="seg-btn" data-orch-mode="coexist" aria-pressed="true" data-i18n="orchMode.seg.coexist" disabled>Coexist (推荐)</button>
+                <button type="button" class="seg-btn" data-orch-mode="lite-full" aria-pressed="false" data-i18n="orchMode.seg.liteFull" disabled>Lite-Full</button>
+              </div>
+              <p class="control-desc" id="orchestrator-mode-desc" data-i18n="orchMode.desc.pending">待读取</p>
+            </div>
+          </div>
+        </fieldset>
+
         <details class="policy" id="advanced-policy">
           <summary>
             <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
@@ -121,6 +142,59 @@
         </details>
 
         <p class="feedback settings-feedback" id="settings-feedback" role="status" hidden></p>
+      </section>
+
+      <section class="section telemetry-section" aria-labelledby="telemetry-label">
+        <div class="row-grid">
+          <div class="row-label telemetry-label-col">
+            <span class="section-label" id="telemetry-label" data-i18n="telemetry.label">省流账单</span>
+            <div class="lang-switch roi-scope" id="roi-scope" role="group" aria-label="统计范围" data-i18n-aria-label="telemetry.scopeGroup">
+              <button type="button" data-roi-scope="latestSession" aria-pressed="false" data-i18n="telemetry.scope.session">本会话</button>
+              <button type="button" data-roi-scope="recent7d" aria-pressed="true" data-i18n="telemetry.scope.7d">近 7 天</button>
+            </div>
+          </div>
+          <div class="row-body">
+            <div class="roi-grid" id="roi-grid">
+              <div class="roi-card">
+                <span class="roi-label" data-i18n="telemetry.offloaded">卸载派单</span>
+                <strong class="roi-value" id="roi-offloaded">0</strong>
+                <span class="roi-sub" id="roi-offloaded-sub">—</span>
+              </div>
+              <div class="roi-card">
+                <span class="roi-label" data-i18n="telemetry.blocked">风险拦截</span>
+                <strong class="roi-value" id="roi-blocked">0</strong>
+                <span class="roi-sub" id="roi-blocked-sub">—</span>
+              </div>
+              <div class="roi-card">
+                <span class="roi-label" data-i18n="telemetry.glue">胶水豁免</span>
+                <strong class="roi-value" id="roi-glue">0</strong>
+                <span class="roi-sub" id="roi-glue-sub">—</span>
+              </div>
+              <div class="roi-card">
+                <span class="roi-label" data-i18n="telemetry.tokensSaved">估算省流</span>
+                <strong class="roi-value" id="roi-tokens">0</strong>
+                <span class="roi-sub" id="roi-friction">—</span>
+              </div>
+            </div>
+            <p class="friction-hint" id="friction-hint" hidden></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section emergency-section" aria-labelledby="emergency-label">
+        <div class="row-grid">
+          <div class="row-label">
+            <span class="section-label" id="emergency-label" data-i18n="emergency.label">紧急控制</span>
+          </div>
+          <div class="row-body">
+            <div class="emergency-actions">
+              <button class="button" type="button" id="bypass-turn-btn" disabled><span id="bypass-turn-label" data-i18n="emergency.bypassArm">本轮直通 Pro (Bypass 1 Turn)</span></button>
+              <button class="button" type="button" id="clean-locks-btn" disabled><span id="clean-locks-label" data-i18n="emergency.cleanLocks">清理残留文件锁</span></button>
+            </div>
+            <p class="control-desc" id="lock-health-desc" data-i18n="emergency.locksPending">文件锁状态读取中…</p>
+            <p class="feedback settings-feedback" id="emergency-feedback" role="status" hidden></p>
+          </div>
+        </div>
       </section>
 
       <section class="section release-section" aria-labelledby="release-label">

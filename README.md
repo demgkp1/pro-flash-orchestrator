@@ -1,13 +1,13 @@
 # Pro-Flash Orchestrator
 
-A lifecycle-hook orchestration engine for Google Antigravity, with an independently packaged Codex adapter, a Claude Code hook template, a Cursor adapter (L1), and a generic Skill pack for other agents (L0).
+A lifecycle-hook orchestration engine for Google Antigravity, with independently packaged Codex (L2), Claude Code (L2), and Cursor (L1) adapters, plus a generic Skill pack for other agents (L0).
 
 Designed for universal software engineering, code review, bug diagnosis, refactoring, and document exploration. It keeps the flagship model (Pro) focused on architectural decisions and benchmark implementations while offloading exploration, peripheral expansion, and tests to a lightweight worker (Flash / Hydrogen) via deterministic physical hooks.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-v0.9.0-blue.svg)](https://github.com/demgkp1/pro-flash-orchestrator)
+[![Version](https://img.shields.io/badge/Version-v0.9.1-blue.svg)](https://github.com/demgkp1/pro-flash-orchestrator)
 [![Platform](https://img.shields.io/badge/Platform-Antigravity%20%7C%20Codex%20%7C%20Claude%20Code%20%7C%20Cursor-lightgrey.svg)](#multi-platform-support--acceptance-status)
-[![Tests (v0.9.0)](https://img.shields.io/badge/Doctor%20v0.9.0-117%2F117%20Passed-green.svg)](#diagnostics--tests)
+[![Tests (v0.9.1)](https://img.shields.io/badge/Doctor%20v0.9.1-117%2F117%20Passed-green.svg)](#diagnostics--tests)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -56,6 +56,16 @@ Relying solely on a flagship model in long-running sessions causes two bottlenec
 │  - Checks git status & Audit slices    │
 └────────────────────────────────────────┘
 ```
+
+---
+
+## What's New in v0.9.1
+
+- **Sticky AGY Native Orchestrator Detection & Dual Policies (`coexist` / `lite-full`)**: Fixes Planner → Executor / `auto` handoff state loss with session stickiness. Defaults to `coexist` (allowing main-agent writes, native routing, and multi-batch dispatches while keeping `research` read-offload, large-file flood protection, file mutex, thrashing breakers, and concurrent build limits); switchable to legacy `lite-full`.
+- **Friction Relief Trio**: Adds `PreInvocation` `[BUDGET WARN]` / `[BUDGET FULL]` alerts, small non-high-risk glue-diff exemptions (`<=15` lines per existing file, max `2` files per turn), and a single-turn `[DIRECT]` / side-panel `bypass-turn.json` escape hatch (S1 write-protected).
+- **`PostToolUse` Route Self-Healing & Real Command Tracking**: `scripts/post-tool-use.mjs` catches worker model-routing failures and persists `routeFallback` (`inherit`), releases matching `build.lock` entries, tracks real `exitOk` status, and suggests `[ESCALATE]` after `>=2` consecutive failures.
+- **Shell Bypass Governance & Tiered Concurrent Build Control**: `analyzeShellIntent` in `scripts/guard-command.mjs` brings workspace shell reads/writes under quotas, 150-line bounds, and subagent `batchFileClaims` mutex; concurrent batches (`>1`) block full builds and serialize scoped shared-cache builds via `build.lock` (<=12s spin wait).
+- **`[ESCALATE]` Handoff, Side-Panel ROI Ledger & Claude Code `L2` Adapter**: Adds structured 5-field `[ESCALATE]` handoffs & `[SHARED-BRIEF]` guidance, live session / 7-day ROI savings & emergency controls in the side panel, and a complete Claude Code `L2` adapter (`adapters/claude/` + `pro-flash-orchestrator-claude-v0.9.1.zip`, 6/6 offline `doctor.mjs` checks). See the bilingual [release notes](docs/releases/v0.9.1.md).
 
 ---
 
@@ -140,12 +150,13 @@ Relying solely on a flagship model in long-running sessions causes two bottlenec
 
 ## Quick Install & Git-free Upgrade
 
-v0.9.0 release assets:
+v0.9.1 release assets:
 
-- [pro-flash-orchestrator-antigravity-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-antigravity-v0.9.0.zip) (rooted at `pro-flash-orchestrator/`)
-- [pro-flash-orchestrator-codex-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-codex-v0.9.0.zip) (rooted at `pro-flash-orchestrator-codex/`, containing `plugins/pro-flash-orchestrator/`)
-- [pro-flash-orchestrator-cursor-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-cursor-v0.9.0.zip) (rooted at `pro-flash-orchestrator/`, standalone Cursor `L1` adapter)
-- [pro-flash-orchestrator-skill-pack-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-skill-pack-v0.9.0.zip) (rooted at `pro-flash-orchestrator/`, generic `L0` Skill pack)
+- [pro-flash-orchestrator-antigravity-v0.9.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.1/pro-flash-orchestrator-antigravity-v0.9.1.zip) (rooted at `pro-flash-orchestrator/`)
+- [pro-flash-orchestrator-claude-v0.9.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.1/pro-flash-orchestrator-claude-v0.9.1.zip) (rooted at `pro-flash-orchestrator/`, standalone Claude Code `L2` adapter)
+- [pro-flash-orchestrator-codex-v0.9.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.1/pro-flash-orchestrator-codex-v0.9.1.zip) (rooted at `pro-flash-orchestrator-codex/`, containing `plugins/pro-flash-orchestrator/`)
+- [pro-flash-orchestrator-cursor-v0.9.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.1/pro-flash-orchestrator-cursor-v0.9.1.zip) (rooted at `pro-flash-orchestrator/`, standalone Cursor `L1` adapter)
+- [pro-flash-orchestrator-skill-pack-v0.9.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.1/pro-flash-orchestrator-skill-pack-v0.9.1.zip) (rooted at `pro-flash-orchestrator/`, generic `L0` Skill pack)
 
 ### Option 1: Git-free Online / Offline Upgrade (Release Users)
 
@@ -154,7 +165,7 @@ v0.9.0 release assets:
 node "<install-directory>/scripts/update.mjs"
 
 # Offline upgrade from a local ZIP archive
-node "<install-directory>/scripts/update.mjs" --zip "path/to/pro-flash-orchestrator-antigravity-v0.9.0.zip"
+node "<install-directory>/scripts/update.mjs" --zip "path/to/pro-flash-orchestrator-antigravity-v0.9.1.zip"
 
 # Preview changes without writing
 node "<install-directory>/scripts/update.mjs" --dry-run
@@ -236,11 +247,11 @@ constraints, no interception — never marketed as guarding).
 
 | Platform | Level | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| **Google Antigravity** | **L2** | **Primary (Full Support)** | Production-verified lifecycle hooks, AGY `v1.5.11+` tier routing, Audit slice budget, and Git-free `update.mjs`. |
-| **OpenAI Codex CLI** | **L2** | **Staged Native Acceptance** | Independently packaged (`pro-flash-orchestrator-codex-v0.9.0.zip`). Six user-native hooks have been reviewed as trusted and desktop `PreToolUse` observed, but full native guard coverage and end-to-end native worker dispatch remain pending. **Not claimed as fully live-usable.** See [Codex acceptance evidence](docs/codex-acceptance-v0.5.2.md). |
-| **Claude Code** | **L2** | **Template Only** | Hook template provided in `hooks/claude-settings-hooks.json`; not live-validated. |
-| **Cursor** | **L1** | **Adapter included** | Independently packaged (`pro-flash-orchestrator-cursor-v0.9.0.zip`). Hooks hard-guard shell commands, tool-call deny, subagent fan-out and oversized reads; the dispatch contract, same-batch file mutex and worker model choice are rules-only (no subagent identity in hook payloads). Probe and grading: [docs/cursor-capabilities.md](docs/cursor-capabilities.md). |
-| **Other agents (Copilot, etc.)** | **L0** | **Generic Skill pack** | Independently packaged (`pro-flash-orchestrator-skill-pack-v0.9.0.zip`, [`skill-pack/`](skill-pack/)) — workflow, tier quotas and contracts as soft constraints only. |
+| **Google Antigravity** | **L2** | **Primary (Full Support)** | Production-verified lifecycle hooks, AGY `v1.5.11+` tier routing, Audit slice budget, ROI panel, and Git-free `update.mjs`. |
+| **OpenAI Codex CLI** | **L2** | **Staged Native Acceptance** | Independently packaged (`pro-flash-orchestrator-codex-v0.9.1.zip`). Six user-native hooks have been reviewed as trusted and desktop `PreToolUse` observed, but full native guard coverage and end-to-end native worker dispatch remain pending. **Not claimed as fully live-usable.** See [Codex acceptance evidence](docs/codex-acceptance-v0.5.2.md). |
+| **Claude Code** | **L2** | **Full Adapter (`L2`, Offline Verified)** | Independently packaged (`pro-flash-orchestrator-claude-v0.9.1.zip`, [`adapters/claude/`](adapters/claude/)). Includes idempotent `install.mjs` (`~/.claude/settings.json` + `CLAUDE.md`), `PostToolUse` route self-healing, `doctor.mjs` (6/6 offline L2 checks), `report.mjs`, and opt-in `scripts/test-claude-live.mjs`. |
+| **Cursor** | **L1** | **Adapter included** | Independently packaged (`pro-flash-orchestrator-cursor-v0.9.1.zip`). Hooks hard-guard shell commands, tool-call deny, subagent fan-out and oversized reads; the dispatch contract, same-batch file mutex and worker model choice are rules-only (no subagent identity in hook payloads). Probe and grading: [docs/cursor-capabilities.md](docs/cursor-capabilities.md). |
+| **Other agents (Copilot, etc.)** | **L0** | **Generic Skill pack** | Independently packaged (`pro-flash-orchestrator-skill-pack-v0.9.1.zip`, [`skill-pack/`](skill-pack/)) — workflow, tier quotas and contracts as soft constraints only. |
 
 ### Codex Standalone Setup
 
@@ -250,7 +261,7 @@ Once the first stable marketplace publication is available, install or migrate f
 node scripts/install.mjs --platform codex --git
 ```
 
-For an explicit local fallback, extract `pro-flash-orchestrator-codex-v0.9.0.zip`, enter its marketplace root, and run:
+For an explicit local fallback, extract `pro-flash-orchestrator-codex-v0.9.1.zip`, enter its marketplace root, and run:
 
 ```bash
 node install.mjs --local
@@ -267,6 +278,19 @@ node doctor.mjs
 ```
 
 To unregister: `node install.mjs --uninstall` (preserves `CODEX_HOME/plugin-data/pro-flash-orchestrator`).
+
+### Claude Code Setup (L2)
+
+```bash
+node adapters/claude/install.mjs            # merge hooks into ~/.claude/settings.json & CLAUDE.md
+node adapters/claude/install.mjs --dry-run  # preview changes
+node adapters/claude/doctor.mjs             # offline 6-check L2 end-to-end verification (JSON)
+node adapters/claude/report.mjs             # decision / ROI telemetry
+node adapters/claude/install.mjs --uninstall
+```
+
+- Preserves all third-party hooks and non-hook keys in `settings.json`; manages only the bounded `<!-- pro-flash-orchestrator:start/end -->` block in `CLAUDE.md` (skip with `--no-claude-md`).
+- Supports `--settings-path <path>`, `--claude-md <path>`, and `--plugin-dir <path>`. See [adapters/claude/README.md](adapters/claude/README.md).
 
 ### Cursor Setup (L1)
 
@@ -312,15 +336,21 @@ node scripts/test-contract-dual-track.mjs  # Dual-track acceptance contracts & [
 node scripts/test-codex-marketplace.mjs    # Codex marketplace install, migration & rollback tests
 node scripts/test-adapter-consistency.mjs  # Cross-platform adapter normalization & capability tests
 node scripts/test-cursor.mjs               # Cursor L1 install, doctor & hook guard smoke tests
+node scripts/test-claude.mjs               # Claude Code L2 install, doctor & PostToolUse tests
+node scripts/test-orchestrator-coexist.mjs # Sticky Orchestrator & coexist/lite-full policy tests
+node scripts/test-friction-relief.mjs      # Budget warnings, glue-diff exemption & [DIRECT] bypass tests
+node scripts/test-shell-and-build.mjs      # Shell read/write bypass & concurrent build lock tests
+node scripts/test-post-tool-and-escalate.mjs # PostToolUse routeFallback, exitOk & [ESCALATE] tests
 node scripts/test-tiers.mjs                # S/M/L/XL task-scale resolution & escalation tests
 node scripts/test-skill-pack.mjs           # Generic Skill pack parity & L0 honesty tests
-node --test scripts/test-panel-settings.mjs scripts/test-panel-api.mjs  # Side panel settings & API tests
+node --test scripts/test-panel-settings.mjs scripts/test-panel-api.mjs scripts/test-panel-ui.mjs  # Side panel settings, API & UI tests
 ```
 
 ### Packaging Runtime Archives
 
 ```bash
 node scripts/package.mjs --runtime --platform antigravity --worktree
+node scripts/package.mjs --runtime --platform claude --worktree
 node scripts/package.mjs --runtime --platform codex --worktree
 node scripts/package.mjs --runtime --platform cursor --worktree
 ```
@@ -329,8 +359,8 @@ node scripts/package.mjs --runtime --platform cursor --worktree
 
 ## Known Limitations
 
-- **Pipeline & Redirection Bypass (S5)**: Stream commands via `run_command` (`head`, `grep`, `sed`, `>`) are checked by the dump guard but do not increment `read_file`/`write_file` quotas or claim `batchFileClaims`.
-- **Codex & Claude Code**: Codex hosted tools, hook timeouts, and already-approved interactive shells may fall outside native hook coverage; Claude Code and account sign-in are not live-validated.
+- **Dynamic Shell & Opaque Scripts (S5)**: Common shell read/write commands (`cat`, `head`, `tail`, `sed`, `awk`, `nl`, `bat`, `Get-Content`, `>`, `>>`, `sed -i`, `perl -i`, `tee`, `Set-Content`, `Out-File`) are counted toward quotas and `batchFileClaims`, while arbitrary dynamically evaluated scripts (`node -e`, `python -c`, `$VAR` targets) remain outside lexical shell-intent analysis.
+- **Codex & Claude Code**: Codex hosted tools, hook timeouts, and already-approved interactive shells may fall outside native hook coverage; Claude Code is verified via offline L2 tests (`adapters/claude/doctor.mjs`), while live account execution is opt-in via `scripts/test-claude-live.mjs --run`.
 
 ---
 
@@ -339,13 +369,14 @@ node scripts/package.mjs --runtime --platform cursor --worktree
 ```text
 pro-flash-orchestrator/
 ├── adapters/
+│   ├── claude/                    # Claude Code L2 adapter, installer, doctor, report & README
 │   ├── codex/                     # Standalone Codex marketplace entry points, hooks & skills
 │   └── cursor/                    # Cursor L1 adapter, installer, rules, subagents, doctor & report
 ├── assets/logo.svg                # Plugin icon
 ├── docs/                          # INSTALL template, design specs, audits & acceptance evidence
 ├── hooks/                         # Claude Code, Codex CLI & Cursor hook configurations
 ├── hooks.json                     # Antigravity lifecycle hook routing
-├── plugin.json                    # Antigravity plugin manifest (v0.9.0)
+├── plugin.json                    # Antigravity plugin manifest (v0.9.1)
 ├── rules/AGENTS.md                # Persistent architect & worker rules (mirrored at root AGENTS.md)
 ├── runtime-files.json             # Runtime distribution allowlist
 ├── sidecars/panel/                # Antigravity bilingual settings & update side panel
@@ -358,7 +389,8 @@ pro-flash-orchestrator/
     ├── guard-subagent.mjs         # Recursion, polling, tier routing & contract injection
     ├── guard-read-file.mjs        # Smart slicing, Audit slice budget & multi-read guard
     ├── guard-write-file.mjs       # Benchmark write limits & batchFileClaims mutex
-    ├── guard-command.mjs          # Shell unwrapping, dump guard & thrashing circuit breaker
+    ├── guard-command.mjs          # Shell unwrapping, bypass governance, build lock & thrashing breaker
+    ├── post-tool-use.mjs          # Runtime routeFallback self-healing, build.lock release & exitOk tracking
     ├── check-update-worker.mjs    # Non-blocking background GitHub Release checker
     ├── update.mjs                 # Git-free in-place updater preserving .state/
     ├── install.mjs                # Antigravity, Codex & Cursor installer

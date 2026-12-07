@@ -560,7 +560,8 @@ try {
     const codexEntries = runtimeEntries({ platform: 'codex' }).map((e) => e.to);
     assert(!codexEntries.includes('scripts/check-update-worker.mjs'), 'Codex runtime must not contain scripts/check-update-worker.mjs');
     assert(!codexEntries.includes('scripts/update.mjs'), 'Codex runtime must not contain scripts/update.mjs');
-    assert.equal(codexEntries.length, 16, 'Codex runtime entries count must remain 16');
+    assert.equal(codexEntries.length, 17, 'Codex runtime entries count must remain 17');
+    assert.equal(agyEntries.length, 24, 'Antigravity runtime entries count must remain 24');
   });
 
   // --------------------------------------------------------------------------

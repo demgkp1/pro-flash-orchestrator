@@ -14,19 +14,33 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const state = path.join(tmp, 'state');
 const file = path.join(state, 'worker-settings.json');
 const tierFile = path.join(state, 'task-tier.json');
+const orchModeFile = path.join(state, 'orchestrator-mode.json');
 const defaults = { model: 'auto' };
 const tierDefaults = { tier: 'auto' };
 const models = ['auto', 'flash_lite', 'flash', 'pro', 'inherit'];
 const taskTiers = ['auto', 'S', 'M', 'L', 'XL'];
-const envKeys = ['PRO_RESEARCH_MODEL', 'PRO_SELF_MODEL', 'PRO_WORKER_MODEL', 'PRO_HYDROGEN_ID', 'PRO_NATIVE_ORCHESTRATOR'];
+const envKeys = ['PRO_RESEARCH_MODEL', 'PRO_SELF_MODEL', 'PRO_WORKER_MODEL', 'PRO_HYDROGEN_ID', 'PRO_NATIVE_ORCHESTRATOR', 'PRO_ORCHESTRATOR_MODE'];
 Object.assign(process.env, { PRO_STATE_DIR: state, ARGON_STATE_DIR: '', PRO_HARNESS: 'antigravity', PRO_MODE: 'enforce', PRO_NO_UPDATE_CHECK: '1', PRO_TEST: '', ARGON_TEST: '' });
-const { readPanelSettings, writePanelSettings, readTaskTierSetting, writeTaskTierSetting, TASK_TIER_CHOICES, panelModelOverrides, targetWorkerModel, CAPABILITIES_FILE } = await import('./lib.mjs');
+const {
+  readPanelSettings,
+  writePanelSettings,
+  readTaskTierSetting,
+  writeTaskTierSetting,
+  readOrchestratorModeSetting,
+  writeOrchestratorModeSetting,
+  ORCHESTRATOR_MODE_CHOICES,
+  TASK_TIER_CHOICES,
+  panelModelOverrides,
+  targetWorkerModel,
+  CAPABILITIES_FILE,
+} = await import('./lib.mjs');
 let sequence = 0;
 beforeEach(() => {
   for (const key of envKeys) delete process.env[key];
   fs.mkdirSync(state, { recursive: true });
   fs.rmSync(file, { force: true });
   fs.rmSync(tierFile, { force: true });
+  fs.rmSync(orchModeFile, { force: true });
   // Keep SessionStart offline even if the developer has a real agy installed.
   fs.writeFileSync(CAPABILITIES_FILE, JSON.stringify({ detectedAt: Date.now(), hasHydrogen: true, cliProbeSucceeded: true }));
 });
@@ -241,9 +255,13 @@ test('native Lite does not apply panel/env choices; explicit pro still needs use
   assert.equal(dispatched('self', 'pro', { ...native, lastUserInput: '[force-argon]' }), 'pro');
   assert.equal(dispatched('self', 'flash_lite', { ...native, lastUserInput: '[FORCE-PRO]' }), 'flash_lite');
   const card = hook('session-start', main(native)).injectSteps[0].systemMessage;
-  assert.match(card.renderInfo.markdown, /Lite Guard Mode/);
+  assert.match(card.renderInfo.markdown, /共存增强模式（coexist）/);
   assert.match(card.systemMessage, /原生.*用户原话/);
   assert(!card.systemMessage.includes('invoke_subagent('));
+
+  writeOrchestratorModeSetting('lite-full');
+  const liteCard = hook('session-start', main(native)).injectSteps[0].systemMessage;
+  assert.match(liteCard.renderInfo.markdown, /Lite Guard Mode/);
 });
 
 test('AGY panel settings do not affect Claude/Codex worker arguments or their force conventions', () => {
@@ -260,4 +278,37 @@ test('AGY panel settings do not affect Claude/Codex worker arguments or their fo
     assert.equal(invoke('[FORCE-PRO]', 'work'), requested);
     assert.equal(invoke('work', '[FORCE-PRO]'), host === 'codex' ? worker : requested);
   }
+});
+
+test('orchestratorMode settings accept coexist or lite-full; missing or damaged files default to coexist', () => {
+  assert.deepEqual(ORCHESTRATOR_MODE_CHOICES, ['coexist', 'lite-full']);
+  assert.equal(readOrchestratorModeSetting(), 'coexist');
+  assert(!fs.existsSync(orchModeFile));
+  for (const mode of ORCHESTRATOR_MODE_CHOICES) {
+    assert.deepEqual(writeOrchestratorModeSetting(mode), { mode });
+    assert.deepEqual(JSON.parse(fs.readFileSync(orchModeFile, 'utf8')), { mode });
+    assert.equal(readOrchestratorModeSetting(), mode);
+  }
+  const original = fs.readFileSync(orchModeFile, 'utf8');
+  for (const bad of [null, undefined, 123, '', 'auto', 'COEXIST', 'lite', {}, []]) {
+    assert.throws(() => writeOrchestratorModeSetting(bad), TypeError);
+    assert.equal(fs.readFileSync(orchModeFile, 'utf8'), original);
+  }
+  for (const damaged of ['{broken', 'null', '[]', '{}', '{"mode":"bad"}', '{"mode":""}']) {
+    fs.writeFileSync(orchModeFile, damaged);
+    assert.equal(readOrchestratorModeSetting(), 'coexist');
+  }
+});
+
+test('a failed atomic rename for orchestratorMode throws, preserves the old setting and cleans up the temp file', () => {
+  writeOrchestratorModeSetting('lite-full');
+  const previous = fs.readFileSync(orchModeFile, 'utf8');
+  const error = Object.assign(new Error('simulated failed rename'), { code: 'EPERM' });
+  const originalRename = fs.renameSync;
+  try {
+    fs.renameSync = () => { throw error; };
+    assert.throws(() => writeOrchestratorModeSetting('coexist'), e => e === error);
+  } finally { fs.renameSync = originalRename; }
+  assert.equal(fs.readFileSync(orchModeFile, 'utf8'), previous);
+  assert(!fs.readdirSync(state).some(name => name.endsWith('.tmp')));
 });

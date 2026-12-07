@@ -1,13 +1,13 @@
 # Pro-Flash Orchestrator
 
-面向 Google Antigravity 的生命周期 Hook 协同分流引擎，并提供独立打包的 Codex 适配器、Claude Code Hook 模板、Cursor 适配器（L1）与面向其他 Agent 的通用 Skill 包（L0）。
+面向 Google Antigravity 的生命周期 Hook 协同分流引擎，并提供独立打包的 Codex（L2）、Claude Code（L2）、Cursor（L1）适配器与面向其他 Agent 的通用 Skill 包（L0）。
 
 面向通用软件工程、代码审查、Bug 排查、重构与文档研读。通过确定性的物理 Hook 守门，让旗舰主模型（Pro）聚焦核心架构决策与标杆实现，并将多文件探路、外围扩写与单元测试分流给轻量助手（Flash / Hydrogen）。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-v0.9.0-blue.svg)](https://github.com/demgkp1/pro-flash-orchestrator)
+[![Version](https://img.shields.io/badge/Version-v0.9.1-blue.svg)](https://github.com/demgkp1/pro-flash-orchestrator)
 [![Platform](https://img.shields.io/badge/Platform-Antigravity%20%7C%20Codex%20%7C%20Claude%20Code%20%7C%20Cursor-lightgrey.svg)](#多平台支持与验收状态)
-[![Tests (v0.9.0)](https://img.shields.io/badge/Doctor%20v0.9.0-117%2F117%20Passed-green.svg)](#诊断与测试)
+[![Tests (v0.9.1)](https://img.shields.io/badge/Doctor%20v0.9.1-117%2F117%20Passed-green.svg)](#诊断与测试)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -56,6 +56,16 @@
 │  - 核对 git status 与 Audit 切片抽检    │
 └────────────────────────────────────────┘
 ```
+
+---
+
+## v0.9.1 最新特性
+
+- **AGY 原生 Orchestrator 粘性自动识别与双策略共存（`coexist` / `lite-full`）**：修复 Planner → Executor / `auto` 交接时的状态丢失；默认 `coexist` 放行主控写码、原生路由与多批次派发，同时保留探索期 `research` 卸载、大文件防洪、并行文件互斥锁、死循环熔断与并发构建管控（可切换至 `lite-full`）。
+- **降摩擦三件套**：新增 `PreInvocation` `[BUDGET WARN]` / `[BUDGET FULL]` 事前配额预警、非高危已有文件胶水小 Diff 豁免（单文件累计 ≤15 行、每轮最多 2 个文件）以及 `[DIRECT]` 用户原话 / 侧边栏单轮直通逃生阀（受 S1 写保护）。
+- **`PostToolUse` 运行时路由自愈与命令真实成败追踪**：`scripts/post-tool-use.mjs` 捕获模型别名报错自动回退 `inherit` 并在侧边栏标黄提示；即时释放构建锁、记录真实 `exitOk` 状态并联动 `[ESCALATE]`（AGY 下严格输出 `{}`）。
+- **Shell 旁路治理与并发构建分级管控**：`scripts/guard-command.mjs` 中的 `analyzeShellIntent` 将主控 Shell 读写工作区文件纳入配额与 150 行上限、子代理 Shell 写入纳入 `batchFileClaims` 原子互斥；并发批次（`>1`）拦截全量重型构建并为局部共享缓存构建施加 ≤12s `build.lock` 短锁。
+- **`[ESCALATE]` 升级协议、侧边栏 ROI 账单与 Claude Code `L2` 完整适配器**：新增 5 项 `[ESCALATE]` 遇阻升级与 `[SHARED-BRIEF]` 引导、侧边栏本会话/近 7 天 ROI 省流账单与应急控制按钮，以及独立发布的 Claude Code `L2` 完整适配器（`adapters/claude/` + `pro-flash-orchestrator-claude-v0.9.1.zip`，离线 `doctor.mjs` 6/6 全绿）。详见中英双语[发布说明](docs/releases/v0.9.1.md)。
 
 ---
 
@@ -140,12 +150,13 @@
 
 ## 快速安装与免 Git 升级
 
-v0.9.0 发布包：
+v0.9.1 发布包：
 
-- [pro-flash-orchestrator-antigravity-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-antigravity-v0.9.0.zip)（根目录为 `pro-flash-orchestrator/`）
-- [pro-flash-orchestrator-codex-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-codex-v0.9.0.zip)（根目录为 `pro-flash-orchestrator-codex/`，独立插件位于 `plugins/pro-flash-orchestrator/`）
-- [pro-flash-orchestrator-cursor-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-cursor-v0.9.0.zip)（根目录为 `pro-flash-orchestrator/`，自包含 Cursor `L1` 适配器）
-- [pro-flash-orchestrator-skill-pack-v0.9.0.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.0/pro-flash-orchestrator-skill-pack-v0.9.0.zip)（根目录为 `pro-flash-orchestrator/`，通用 `L0` Skill 包）
+- [pro-flash-orchestrator-antigravity-v0.9.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.1/pro-flash-orchestrator-antigravity-v0.9.1.zip)（根目录为 `pro-flash-orchestrator/`）
+- [pro-flash-orchestrator-claude-v0.9.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.1/pro-flash-orchestrator-claude-v0.9.1.zip)（根目录为 `pro-flash-orchestrator/`，独立 Claude Code `L2` 适配器）
+- [pro-flash-orchestrator-codex-v0.9.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.1/pro-flash-orchestrator-codex-v0.9.1.zip)（根目录为 `pro-flash-orchestrator-codex/`，独立插件位于 `plugins/pro-flash-orchestrator/`）
+- [pro-flash-orchestrator-cursor-v0.9.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.1/pro-flash-orchestrator-cursor-v0.9.1.zip)（根目录为 `pro-flash-orchestrator/`，自包含 Cursor `L1` 适配器）
+- [pro-flash-orchestrator-skill-pack-v0.9.1.zip](https://github.com/demgkp1/pro-flash-orchestrator/releases/download/v0.9.1/pro-flash-orchestrator-skill-pack-v0.9.1.zip)（根目录为 `pro-flash-orchestrator/`，通用 `L0` Skill 包）
 
 ### 方式一：Release 用户免 Git 在线 / 离线升级
 
@@ -154,7 +165,7 @@ v0.9.0 发布包：
 node "<插件安装目录>/scripts/update.mjs"
 
 # 使用本地已下载的 ZIP 包离线升级
-node "<插件安装目录>/scripts/update.mjs" --zip "path/to/pro-flash-orchestrator-antigravity-v0.9.0.zip"
+node "<插件安装目录>/scripts/update.mjs" --zip "path/to/pro-flash-orchestrator-antigravity-v0.9.1.zip"
 
 # 预览变更但不写入磁盘
 node "<插件安装目录>/scripts/update.mjs" --dry-run
@@ -233,11 +244,11 @@ node scripts/install.mjs
 
 | 平台 | 等级 | 当前状态 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **Google Antigravity** | **L2** | **主力完整支持** | 生产级生命周期 Hook 守门、AGY `v1.5.11+` 档位路由、Audit 动态切片配额与免 Git `update.mjs`。 |
-| **OpenAI Codex CLI** | **L2** | **分阶段原生验收中** | 独立打包（`pro-flash-orchestrator-codex-v0.9.0.zip`）。六个用户级原生 Hook 已由用户审阅为 trusted 并观察到桌面端 `PreToolUse`，但完整原生守门覆盖与端到端原生助手派发闭环仍待验收，**不宣称已在 Codex 完整可用**。详见 [Codex 适配器验收证据](docs/codex-acceptance-v0.5.2.md)。 |
-| **Claude Code** | **L2** | **仅提供配置模板** | 提供 `hooks/claude-settings-hooks.json` 钩子适配模板，尚未进行实机真实验证。 |
-| **Cursor** | **L1** | **已含适配器** | 独立打包（`pro-flash-orchestrator-cursor-v0.9.0.zip`）。Hook 硬守门覆盖 Shell 命令、工具调用 deny、子代理扇出上限与大文件读取拦截；派单契约、同批文件互斥与 Worker 模型选择为规则约束（Hook 输入无子代理身份）。探查与定级见 [docs/cursor-capabilities.md](docs/cursor-capabilities.md)。 |
-| **其他 Agent（Copilot 等）** | **L0** | **通用 Skill 包** | 独立打包（`pro-flash-orchestrator-skill-pack-v0.9.0.zip`，[`skill-pack/`](skill-pack/)）——工作流、配额分档与契约均为软约束。 |
+| **Google Antigravity** | **L2** | **主力完整支持** | 生产级生命周期 Hook 守门、AGY `v1.5.11+` 档位路由、Audit 动态切片配额、ROI 面板与免 Git `update.mjs`。 |
+| **OpenAI Codex CLI** | **L2** | **分阶段原生验收中** | 独立打包（`pro-flash-orchestrator-codex-v0.9.1.zip`）。六个用户级原生 Hook 已由用户审阅为 trusted 并观察到桌面端 `PreToolUse`，但完整原生守门覆盖与端到端原生助手派发闭环仍待验收，**不宣称已在 Codex 完整可用**。详见 [Codex 适配器验收证据](docs/codex-acceptance-v0.5.2.md)。 |
+| **Claude Code** | **L2** | **完整适配器（离线已验证）** | 独立打包（`pro-flash-orchestrator-claude-v0.9.1.zip`，[`adapters/claude/`](adapters/claude/)）。提供幂等 `install.mjs`（合并 `~/.claude/settings.json` 与 `CLAUDE.md` 并保留第三方 Hook）、`PostToolUse` 路由自愈、`doctor.mjs` 6 项离线 L2 校验、`report.mjs` 与 opt-in `scripts/test-claude-live.mjs`。 |
+| **Cursor** | **L1** | **已含适配器** | 独立打包（`pro-flash-orchestrator-cursor-v0.9.1.zip`）。Hook 硬守门覆盖 Shell 命令、工具调用 deny、子代理扇出上限与大文件读取拦截；派单契约、同批文件互斥与 Worker 模型选择为规则约束（Hook 输入无子代理身份）。探查与定级见 [docs/cursor-capabilities.md](docs/cursor-capabilities.md)。 |
+| **其他 Agent（Copilot 等）** | **L0** | **通用 Skill 包** | 独立打包（`pro-flash-orchestrator-skill-pack-v0.9.1.zip`，[`skill-pack/`](skill-pack/)）——工作流、配额分档与契约均为软约束。 |
 
 ### Codex 独立 Marketplace 安装
 
@@ -247,7 +258,7 @@ node scripts/install.mjs
 node scripts/install.mjs --platform codex --git
 ```
 
-需要显式本地回退时，解压 `pro-flash-orchestrator-codex-v0.9.0.zip` 并进入 Marketplace 根目录：
+需要显式本地回退时，解压 `pro-flash-orchestrator-codex-v0.9.1.zip` 并进入 Marketplace 根目录：
 
 ```bash
 node install.mjs --local
@@ -264,6 +275,19 @@ node doctor.mjs
 ```
 
 注销卸载：`node install.mjs --uninstall`（保留 `CODEX_HOME/plugin-data/pro-flash-orchestrator` 配置目录）。
+
+### Claude Code 安装（L2）
+
+```bash
+node adapters/claude/install.mjs            # 幂等合并至 ~/.claude/settings.json 与 CLAUDE.md
+node adapters/claude/install.mjs --dry-run  # 预览变更
+node adapters/claude/doctor.mjs             # 离线 6 项 L2 端到端校验（输出 JSON）
+node adapters/claude/report.mjs             # 决策与 ROI 统计
+node adapters/claude/install.mjs --uninstall
+```
+
+- 100% 保留 `settings.json` 中的第三方 Hook 与其他配置键；仅管理 `CLAUDE.md` 中 `<!-- pro-flash-orchestrator:start/end -->` 起止标记块（可用 `--no-claude-md` 跳过）。
+- 支持 `--settings-path <path>`、`--claude-md <path>` 与 `--plugin-dir <path>`，详见 [adapters/claude/README.md](adapters/claude/README.md)。
 
 ### Cursor 安装（L1）
 
@@ -309,15 +333,21 @@ node scripts/test-contract-dual-track.mjs  # 双轨验收契约与 [MULTI-RESEAR
 node scripts/test-codex-marketplace.mjs    # Codex Marketplace 安装、迁移与回滚测试
 node scripts/test-adapter-consistency.mjs  # 跨平台适配器归一化与能力契约测试
 node scripts/test-cursor.mjs               # Cursor L1 安装、自检与 Hook 守门冒烟测试
+node scripts/test-claude.mjs               # Claude Code L2 安装、自检与 PostToolUse 测试
+node scripts/test-orchestrator-coexist.mjs # 原生 Orchestrator 粘性与 coexist/lite-full 共存测试
+node scripts/test-friction-relief.mjs      # 事前配额预警、胶水小 Diff 豁免与 [DIRECT] 旁路测试
+node scripts/test-shell-and-build.mjs      # Shell 读写旁路治理与并发构建互斥锁测试
+node scripts/test-post-tool-and-escalate.mjs # PostToolUse 路由自愈、命令成败追踪与 [ESCALATE] 测试
 node scripts/test-tiers.mjs                # S/M/L/XL 任务规模档位判定与升档测试
 node scripts/test-skill-pack.mjs           # 通用 Skill 包模板一致性与 L0 诚实声明测试
-node --test scripts/test-panel-settings.mjs scripts/test-panel-api.mjs  # 侧边栏设置与 API 测试
+node --test scripts/test-panel-settings.mjs scripts/test-panel-api.mjs scripts/test-panel-ui.mjs  # 侧边栏设置、API 与 UI 测试
 ```
 
 ### 构建运行包
 
 ```bash
 node scripts/package.mjs --runtime --platform antigravity --worktree
+node scripts/package.mjs --runtime --platform claude --worktree
 node scripts/package.mjs --runtime --platform codex --worktree
 node scripts/package.mjs --runtime --platform cursor --worktree
 ```
@@ -326,8 +356,8 @@ node scripts/package.mjs --runtime --platform cursor --worktree
 
 ## 已知限制
 
-- **管道与重定向旁路 (S5)**：通过 `run_command` 执行的流式命令（`head`、`grep`、`sed`、`>`）受命令防倾倒守门监控，但不计入 `read_file`/`write_file` 配额，也不参与 `batchFileClaims` 认领。
-- **Codex 与 Claude Code**：Codex Hosted tools、Hook 超时及已批准交互 Shell 的后续输入可能不在原生 Hook 覆盖范围内；Claude Code 与账户登录尚未实机验证。
+- **动态 Shell 与不透明脚本 (S5)**：常见工作区 Shell 读写命令（`cat`、`head`、`tail`、`sed`、`awk`、`nl`、`bat`、`Get-Content`、`>`、`>>`、`sed -i`、`perl -i`、`tee`、`Set-Content`、`Out-File`）已纳入读写配额与 `batchFileClaims` 互斥管控，但动态求值脚本（如 `node -e`、`python -c`、变量拼接目标路径）仍超出词法意图解析范围。
+- **Codex 与 Claude Code**：Codex Hosted tools、Hook 超时及已批准交互 Shell 的后续输入可能不在原生 Hook 覆盖范围内；Claude Code 已完成离线 L2 全链路验证（`adapters/claude/doctor.mjs`），真实账户会话验收需显式运行 `scripts/test-claude-live.mjs --run`。
 
 ---
 
@@ -336,13 +366,14 @@ node scripts/package.mjs --runtime --platform cursor --worktree
 ```text
 pro-flash-orchestrator/
 ├── adapters/
+│   ├── claude/                    # Claude Code L2 适配器、安装器、自检、复盘与说明
 │   ├── codex/                     # Codex 独立 Marketplace 入口、Hook 与技能
 │   └── cursor/                    # Cursor L1 适配器、安装器、规则、子代理、自检与复盘
 ├── assets/logo.svg                # 插件图标
 ├── docs/                          # INSTALL 模板、设计文档、审计记录与验收证据
 ├── hooks/                         # Claude Code、Codex CLI 与 Cursor 钩子适配配置
 ├── hooks.json                     # Antigravity 生命周期钩子路由
-├── plugin.json                    # Antigravity 插件清单 (v0.9.0)
+├── plugin.json                    # Antigravity 插件清单 (v0.9.1)
 ├── rules/AGENTS.md                # 常驻架构师与助手规范（根目录 AGENTS.md 为其镜像）
 ├── runtime-files.json             # 运行时分发白名单
 ├── sidecars/panel/                # Antigravity 双语设置与更新侧边栏面板
@@ -355,7 +386,8 @@ pro-flash-orchestrator/
     ├── guard-subagent.mjs         # 防递归、禁轮询、档位路由与契约注入
     ├── guard-read-file.mjs        # 智能切片、Audit 动态配额与连读拦截
     ├── guard-write-file.mjs       # 标杆写入上限与 batchFileClaims 互斥锁
-    ├── guard-command.mjs          # 命令解包、防倾倒与死循环熔断器
+    ├── guard-command.mjs          # 命令解包、旁路治理、构建互斥锁与死循环熔断器
+    ├── post-tool-use.mjs          # 运行时路由自愈、构建锁释放与命令真实成败追踪
     ├── check-update-worker.mjs    # 零阻塞后台 GitHub Release 检测器
     ├── update.mjs                 # 严格保留 .state/ 的免 Git 原地升级工具
     ├── install.mjs                # Antigravity、Codex 与 Cursor 安装脚本

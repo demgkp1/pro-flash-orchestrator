@@ -1,9 +1,9 @@
 {
   "name": "pro-flash-orchestrator",
   "displayName": "Pro-Flash Orchestrator",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "license": "MIT",
-  "description": "v0.9.0 Pro 主控与轻量助手分流：引入统一多平台适配器契约层（HARNESS_ADAPTERS）、Cursor L1 适配器（独立安装包与双事件去重）、S/M/L/XL 任务规模动态配额档位、通用 L0 Skill 包与全新扁平化侧栏面板 UI（顶部生效状态条、分段滑动控件、悬浮毛玻璃保存栏）；完整保留 AGY 动态路由、Codex Git marketplace、双轨验收契约、同批源码互斥锁与死循环熔断。",
+  "description": "v0.9.1 Pro 主控与轻量助手分流：新增 AGY 原生 Orchestrator 粘性自动识别与 coexist/lite-full 共存模式、事前配额预警/胶水小 Diff 豁免/[DIRECT] 单轮逃生阀、PostToolUse 运行时路由自愈、Shell 读写旁路与并发构建分级锁、[ESCALATE] 遇阻升级契约、侧边栏 ROI 省流账单与 Claude Code L2 完整适配器；完整保留多平台 HARNESS_ADAPTERS、S/M/L/XL 动态档位、Cursor L1、通用 L0 Skill 包与同批源码互斥锁。",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/demgkp1/pro-flash-orchestrator",
   "homepage": "https://github.com/demgkp1/pro-flash-orchestrator",

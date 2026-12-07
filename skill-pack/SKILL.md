@@ -37,8 +37,10 @@ description: >-
    structure / algorithm benchmark files (per-tier cap below), then stop
    writing peripheral files yourself.
 3. **Fan-out (`self`)**: in ONE turn, dispatch the remaining files to
-   workers in parallel with strictly disjoint file sets. Then end your
-   turn and wait — never poll worker status.
+   workers in parallel with strictly disjoint file sets (include a
+   `[SHARED-BRIEF]` block with locked interface signatures and benchmark
+   line numbers so parallel workers stay aligned). Then end your turn and
+   wait — never poll worker status.
 4. **Audit**: after workers report, run `git status --porcelain`, then
    slice-read the reported line ranges (20–60 lines; high-risk files: ALL
    changed lines) and run one integration verification. Do not re-read
@@ -58,9 +60,14 @@ Pick the tier from the task size (or the user's `[SCALE=S|M|L|XL]` marker):
 Benchmark discipline never widens with tier; L/XL gain volume through
 multiple batches, not bigger batches. High-risk paths (auth, payments,
 data migration, secrets/credentials, DB schema) get NO extra write quota,
-but their audit upgrades to full changed-line review.
+but their audit upgrades to full changed-line review. Non-high-risk glue
+edits (<=15 lines across <=2 files) and `[DIRECT]` single-turn user markers
+keep small tweaks moving without inflating batch overhead.
 
 ## 4. Dispatch templates (canonical — kept in sync with the repo SKILL.md)
+
+When fanning out parallel `self` workers, append a concise `[SHARED-BRIEF]`
+section listing locked shared types/exports and benchmark line ranges.
 
 Research dispatch:
 
@@ -84,7 +91,9 @@ Implementation dispatch:
   `| absolute file path | line range | core change | focused test command & result |`.
   Full analysis goes to a file/artifact; never paste >10 lines of code.
   Self-tests must really run and report real results; two consecutive
-  failures → hand the task back to Pro.
+  failures or a conflict with `[SHARED-BRIEF]` / interface assumptions →
+  stop retrying immediately and escalate to Pro using `[ESCALATE]`:
+  `blocker | failing command | last 20 lines of error | modified files | suggested adjustment`.
 - **Research**: structured deep report — module analysis, file:line
   evidence for every conclusion, core risks/bottlenecks, top
   recommendations. Concurrent multi-research: read-only, high-density

@@ -9,7 +9,9 @@
  *   - Subagents claim source files atomically within their parent's batch.
  *   - Artifacts are exempt.
  */
+import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ALLOW,
   TIER_ORDER,
@@ -21,7 +23,9 @@ import {
   getArgs,
   getHarness,
   isExemptPath,
-  isNativeOrchestrator,
+  isHighRiskPath,
+  isNativeWriteExempt,
+  isProtectedStateFile,
   isSubAgent,
   lastUserInput,
   logDecision,
@@ -31,14 +35,14 @@ import {
   readPayload,
   readCapabilities,
   readSession,
+  recordMetric,
   resolvePath,
+  sessionExists,
   setContext,
   targetWorkerModel,
   tierLimits,
-  STATE_DIR,
   toolName,
   updateSession,
-  writeSession,
 } from './lib.mjs';
 
 const WRITE_TOOLS = new Set([
@@ -48,6 +52,133 @@ const WRITE_TOOLS = new Set([
   'replace_file_content',
   'multi_replace_file_content',
 ]);
+
+const MAX_WRITE_STAT_BYTES = 512 * 1024;
+
+function parseNonNegInt(raw, fallback) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(0, n) : fallback;
+}
+
+function diffLineCount(oldStr, newStr) {
+  if (oldStr === newStr) return 0;
+  const oldLines = oldStr.split(/\r?\n/);
+  const newLines = newStr.split(/\r?\n/);
+  let prefix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  return Math.max(oldLines.length - prefix - suffix, newLines.length - prefix - suffix);
+}
+
+function estimateApplyPatchLines(patchText) {
+  const lines = patchText.split(/\r?\n/);
+  let total = 0;
+  let added = 0;
+  let removed = 0;
+  let changeLines = 0;
+  const flushHunk = () => {
+    total += Math.max(added, removed);
+    added = 0;
+    removed = 0;
+  };
+  for (const line of lines) {
+    if (line.startsWith('@@') || line.startsWith('*** ') || line.startsWith('diff --git ')) {
+      flushHunk();
+      continue;
+    }
+    if (line.startsWith('+++') || line.startsWith('---')) continue;
+    if (line.startsWith('+')) {
+      added += 1;
+      changeLines += 1;
+    } else if (line.startsWith('-')) {
+      removed += 1;
+      changeLines += 1;
+    }
+  }
+  flushHunk();
+  return changeLines > 0 ? total : Infinity;
+}
+
+/**
+ * Conservatively estimate changed lines for a write/edit tool call.
+ * Returns `Infinity` for unknown tools, missing parameters, or oversized targets
+ * so fail-closed callers never grant accidental glue exemptions.
+ */
+export function estimateEditDiffLines(tName, args, filePath) {
+  if (!args || typeof args !== 'object') return Infinity;
+  if (!filePath || typeof filePath !== 'string' || !fs.existsSync(filePath)) return Infinity;
+  const name = String(tName || '');
+
+  if (name === 'edit_file' || name === 'Edit' || name === 'StrReplace' || name === 'replace_file_content') {
+    const edits = Array.isArray(args.Edits) ? args.Edits : (Array.isArray(args.edits) ? args.edits : null);
+    if (edits) {
+      if (edits.length === 0) return Infinity;
+      let total = 0;
+      for (const entry of edits) {
+        if (!entry || typeof entry !== 'object') return Infinity;
+        const oldText = entry.Target ?? entry.old_string ?? entry.old_text ?? entry.TargetContent;
+        const newText = entry.Replacement ?? entry.new_string ?? entry.new_text ?? entry.ReplacementContent;
+        if (typeof oldText !== 'string' || typeof newText !== 'string') return Infinity;
+        total += diffLineCount(oldText, newText);
+      }
+      return total;
+    }
+    const oldText = args.Target ?? args.old_string ?? args.old_text ?? args.TargetContent;
+    const newText = args.Replacement ?? args.new_string ?? args.new_text ?? args.ReplacementContent;
+    if (typeof oldText !== 'string' || typeof newText !== 'string') return Infinity;
+    return diffLineCount(oldText, newText);
+  }
+
+  if (name === 'multi_replace_file_content' || name === 'MultiEdit') {
+    const chunks = args.ReplacementChunks || args.edits || args.Edits;
+    if (!Array.isArray(chunks) || chunks.length === 0) return Infinity;
+    let total = 0;
+    for (const chunk of chunks) {
+      if (!chunk || typeof chunk !== 'object') return Infinity;
+      const oldText = chunk.TargetContent ?? chunk.old_string ?? chunk.Target ?? chunk.old_text;
+      const newText = chunk.ReplacementContent ?? chunk.new_string ?? chunk.Replacement ?? chunk.new_text;
+      if (typeof oldText !== 'string' || typeof newText !== 'string') return Infinity;
+      total += diffLineCount(oldText, newText);
+    }
+    return total;
+  }
+
+  if (name === 'apply_patch') {
+    const patch = typeof args.input === 'string' ? args.input : (typeof args.patch === 'string' ? args.patch : '');
+    if (!patch) return Infinity;
+    return estimateApplyPatchLines(patch);
+  }
+
+  if (name === 'write_file' || name === 'write_to_file' || name === 'Write') {
+    const content = args.Content ?? args.CodeContent ?? args.content;
+    if (typeof content !== 'string') return Infinity;
+    let stat;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      return Infinity;
+    }
+    if (!stat.isFile() || stat.size > MAX_WRITE_STAT_BYTES) return Infinity;
+    try {
+      const existing = fs.readFileSync(filePath, 'utf8');
+      return diffLineCount(existing, content);
+    } catch {
+      return Infinity;
+    }
+  }
+
+  return Infinity;
+}
 
 function decide() {
   const payload = readPayload();
@@ -66,6 +197,7 @@ function decide() {
   const file = files[0];
 
   const sub = isSubAgent(payload);
+  const convId = String(payload.conversationId || 'unknown');
   const strategy = readCapabilities(payload).strategy;
   const writeLimit = strategy === 'flash-main-relaxed' ? 4 : 2;
   const worker = targetWorkerModel(undefined, 'self', payload);
@@ -87,31 +219,25 @@ function decide() {
       : 'pass';
     logDecision({ ...record, action, ...(reason ? { reason } : {}), ...(rule ? { rule } : {}) });
     if (mode === 'shadow') return ALLOW;
+    if (!sub) {
+      recordMetric(deny ? { writesDenied: 1 } : { writesAllowed: 1 }, { convId });
+    }
     if (deny) return { decision: 'deny', reason };
     return ALLOW;
   };
 
-  /* S1: mode.json is protected by security policy; no agent may modify it */
-  try {
-    const normState = path.resolve(STATE_DIR);
-    if (files.some((target) => {
-      const rel = path.relative(normState, path.resolve(target));
-      return !rel.startsWith('..') && !path.isAbsolute(rel) && basenameOf(target) === 'mode.json';
-    })) {
-      return finish({
-        deny: true,
-        rule: 'protected-config',
-        reason: '【安全拦截】禁止通过工具修改 mode.json。运行模式为用户安全配置，只能由用户在 .state/mode.json 手动配置。',
-      });
-    }
-  } catch {
-    /* ignore */
+  /* S1: protected state files (mode.json, bypass-turn.json) cannot be modified */
+  if (files.some((target) => isProtectedStateFile(target))) {
+    return finish({
+      deny: true,
+      rule: 'protected-config',
+      reason: '【安全拦截】禁止通过工具修改受保护的状态配置文件（mode.json / bypass-turn.json）。',
+    });
   }
 
   /* exempt paths bypass ownership; children share their parent's claims */
   const guardedFiles = files.filter((target) => !isExemptPath(target, payload));
   if (guardedFiles.length === 0) return finish();
-  const convId = String(payload.conversationId || 'unknown');
   const normFiles = [...new Set(guardedFiles.map((target) => process.platform === 'win32'
     ? path.normalize(target).toLowerCase() : path.normalize(target)))];
 
@@ -150,7 +276,11 @@ function decide() {
     return finish();
   }
 
-  if (isNativeOrchestrator(payload)) return finish();
+  const initialState = sessionExists(convId) ? readSession(convId) : null;
+  if (isNativeWriteExempt(payload, initialState)) return finish();
+  if (initialState && initialState.userTurnSequence > 0 && initialState.directBypassTurn === initialState.userTurnSequence) {
+    return finish();
+  }
   if (
     mentions(payload, '[ALLOW-WRITE]') ||
     mentions(payload, '[FORCE-PRO]') ||
@@ -159,6 +289,25 @@ function decide() {
     return finish();
   }
 
+  const GLUE_MAX_LINES = parseNonNegInt(process.env.PRO_GLUE_MAX_LINES, 15);
+  const GLUE_MAX_FILES = parseNonNegInt(process.env.PRO_GLUE_MAX_FILES, 2);
+  const glueAllowlist = String(process.env.PRO_GLUE_ALLOWLIST || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const singleTarget = normFiles.length === 1;
+  const targetFile = guardedFiles[0];
+  const normTarget = normFiles[0];
+  const targetHighRisk = singleTarget ? isHighRiskPath(targetFile) : true;
+  const rawTool = String(payload._rawToolName || payload.tool_name || tool || '');
+  const diffLines = singleTarget && GLUE_MAX_LINES > 0 && !targetHighRisk
+    ? estimateEditDiffLines(rawTool, args, targetFile)
+    : Infinity;
+  const targetLower = targetFile.replace(/\\/g, '/').toLowerCase();
+  const targetBaseLower = basenameOf(targetFile);
+  const allowlistHit = singleTarget && glueAllowlist.some((frag) =>
+    targetBaseLower.includes(frag) || targetLower.includes(frag));
+
   const uInput = lastUserInput(payload).trim();
   let shouldDeny = false;
   let denyKind = 'write-quota';
@@ -166,15 +315,41 @@ function decide() {
   let currentList = [];
   let escalated = false;
   let tierAfter = '';
+  let glueExemptInfo = null;
+  let turnBypass = false;
 
   const updated = updateSession(convId, (state) => {
+    if (isNativeWriteExempt(payload, state) ||
+      (state.userTurnSequence > 0 && state.directBypassTurn === state.userTurnSequence)) {
+      turnBypass = true;
+      return;
+    }
+
     if (uInput && uInput !== state.lastWriteUserInput) {
       state.lastWriteUserInput = uInput;
       state.writesSinceDispatch = [];
       state.benchmarkWrites = [];
+      state.glueLinesByFile = {};
     }
 
     const writeList = Array.isArray(state.writesSinceDispatch) ? state.writesSinceDispatch : [];
+    const glueMap = state.glueLinesByFile && typeof state.glueLinesByFile === 'object' &&
+      !Array.isArray(state.glueLinesByFile) ? { ...state.glueLinesByFile } : {};
+    const alreadyTracked = singleTarget && writeList.includes(normTarget);
+    const inGlue = singleTarget && Object.prototype.hasOwnProperty.call(glueMap, normTarget);
+
+    if (!alreadyTracked && singleTarget && GLUE_MAX_LINES > 0 && !targetHighRisk) {
+      const prevLines = Number(glueMap[normTarget] || 0);
+      const nextLines = prevLines + diffLines;
+      const withinFileCap = inGlue || Object.keys(glueMap).length < GLUE_MAX_FILES || allowlistHit;
+      if (diffLines <= GLUE_MAX_LINES && withinFileCap && nextLines <= GLUE_MAX_LINES) {
+        glueMap[normTarget] = nextLines;
+        state.glueLinesByFile = glueMap;
+        glueExemptInfo = { file: targetBaseLower, diffLines, cumulativeLines: nextLines };
+        return;
+      }
+    }
+
     currentList = writeList;
     const nextList = [...new Set([...writeList, ...normFiles])];
 
@@ -185,6 +360,10 @@ function decide() {
       if (nextList.length > writeLimit) {
         shouldDeny = true;
         return;
+      }
+      if (inGlue) {
+        delete glueMap[normTarget];
+        state.glueLinesByFile = glueMap;
       }
       state.writesSinceDispatch = nextList;
       return;
@@ -229,11 +408,32 @@ function decide() {
       currentList = writeList;
       return;
     }
+    if (inGlue) {
+      delete glueMap[normTarget];
+      state.glueLinesByFile = glueMap;
+    }
     state.writesSinceDispatch = nextList;
     if (benchmarkPhase) state.benchmarkWrites = nextBench;
   });
 
   if (!updated) return finish({ deny: true, rule: 'state-update', reason: '【状态锁忙或写入失败】写入配额暂时无法安全更新，请稍后重试本次工具调用。' });
+
+  if (turnBypass) return finish();
+
+  if (glueExemptInfo) {
+    logDecision({
+      hook: 'guard-write-file',
+      action: 'glue-exempt',
+      mode,
+      file: glueExemptInfo.file,
+      diffLines: glueExemptInfo.diffLines,
+      cumulativeLines: glueExemptInfo.cumulativeLines,
+    });
+    if (mode !== 'shadow') {
+      recordMetric({ writesAllowed: 1, glueExempted: 1 }, { convId });
+    }
+    return ALLOW;
+  }
 
   if (tierAfter) record.tier = tierAfter;
   if (escalated) {
@@ -265,11 +465,28 @@ function decide() {
   return finish();
 }
 
-try {
-  output(decide());
-} catch (error) {
-  const errAdapter = adapterFor(getHarness() !== 'antigravity' ? getHarness() : detectHarness());
-  output(errAdapter.failClosedOnError && currentMode() === 'enforce'
-    ? { decision: 'deny', reason: `${errAdapter.id} guard failed safely: ` + String(error.message || error).slice(0, 160) }
-    : ALLOW);
+function main() {
+  try {
+    output(decide());
+  } catch (error) {
+    const errAdapter = adapterFor(getHarness() !== 'antigravity' ? getHarness() : detectHarness());
+    output(errAdapter.failClosedOnError && currentMode() === 'enforce'
+      ? { decision: 'deny', reason: `${errAdapter.id} guard failed safely: ` + String(error.message || error).slice(0, 160) }
+      : ALLOW);
+  }
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  if (path.resolve(process.argv[1]) === path.resolve(selfPath)) return true;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(selfPath);
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  main();
 }

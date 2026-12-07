@@ -78,5 +78,20 @@
         ]
       }
     ]
+  },
+  "pro-post-tool-use": {
+    "enabled": true,
+    "PostToolUse": [
+      {
+        "matcher": "invoke_subagent|run_command|Task|Agent|spawn_agent|Bash|shell|exec_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/post-tool-use.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
   }
 }
