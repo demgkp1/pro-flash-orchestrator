@@ -28,7 +28,7 @@ import {
   getHarness,
   isExemptPath,
   isHighRiskPath,
-  isNativeOrchestrator,
+  isNativeReadExempt,
   isSubAgent,
   lastUserInput,
   logDecision,
@@ -37,7 +37,10 @@ import {
   pickPath,
   readPayload,
   readCapabilities,
+  readSession,
+  recordMetric,
   resolvePath,
+  sessionExists,
   setContext,
   targetWorkerModel,
   tierLimits,
@@ -95,7 +98,14 @@ function decide() {
   if (!file) return ALLOW;
 
   const sub = isSubAgent(payload);
-  const native = isNativeOrchestrator(payload);
+  const convId = String(payload.conversationId || 'unknown');
+  const initialState = sessionExists(convId) ? readSession(convId) : null;
+  const native = isNativeReadExempt(payload, initialState);
+  const directBypass = Boolean(
+    initialState &&
+    initialState.userTurnSequence > 0 &&
+    initialState.directBypassTurn === initialState.userTurnSequence
+  );
   const { strategy } = readCapabilities(payload);
   const baseReads = strategy === 'flash-main-relaxed' ? 6 : 3;
   const researcher = targetWorkerModel(undefined, 'research', payload);
@@ -136,6 +146,19 @@ function decide() {
       Math.max(0, (overwrite.EndLine ?? end ?? info.lines ?? 0) - (overwrite.StartLine ?? start ?? 1) + 1)) : requestedLines;
     logDecision({ ...record, action, ...(deny || overwrite ? { requestedLines, deliveredLines, ...(reason ? { reason } : {}) } : {}) });
     if (mode === 'shadow') return ALLOW;
+    if (!sub) {
+      const savedLines = Math.max(0, requestedLines - deliveredLines);
+      const estimatedBytesSaved = info.lines > 0
+        ? Math.max(0, Math.round((info.bytes || 0) * (savedLines / info.lines)))
+        : (deny ? (info.bytes || 0) : 0);
+      if (deny) {
+        recordMetric({ readsDenied: 1, estimatedBytesSaved }, { convId });
+      } else if (overwrite) {
+        recordMetric({ readsSliced: 1, estimatedBytesSaved }, { convId });
+      } else {
+        recordMetric({ readsAllowed: 1 }, { convId });
+      }
+    }
     if (deny) return { decision: 'deny', reason };
     if (overwrite) return { decision: 'allow', overwrite };
     return ALLOW;
@@ -217,8 +240,7 @@ function decide() {
   const highRisk = isHighRiskPath(file);
   const auditWindow = highRisk ? MAX_SPAN : 80;
   const auditSliceShape = start !== null && end !== null && end >= start && end - start + 1 <= auditWindow;
-  if (!native && (trackedExtension || auditSliceShape)) {
-    const convId = String(payload.conversationId || 'unknown');
+  if (!native && !directBypass && (trackedExtension || auditSliceShape)) {
     const uInput = lastUserInput(payload).trim();
     const normFile = process.platform === 'win32' ? path.normalize(file).toLowerCase() : path.normalize(file);
     let shouldDenyQuota = false;
@@ -229,6 +251,10 @@ function decide() {
     let tierAfter = '';
 
     const updated = updateSession(convId, (state) => {
+      if (isNativeReadExempt(payload, state) ||
+        (state.userTurnSequence > 0 && state.directBypassTurn === state.userTurnSequence)) {
+        return state;
+      }
       // Tier-aware limits when a tier was resolved for this session;
       // sessions without one keep the exact legacy numbers.
       const limits = state.taskTier ? tierLimits(state.taskTier, strategy) : null;

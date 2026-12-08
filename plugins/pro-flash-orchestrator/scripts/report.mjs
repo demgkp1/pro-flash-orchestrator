@@ -138,6 +138,187 @@ export function tierStats(rows) {
   };
 }
 
+const METRIC_COUNTER_KEYS = [
+  'readsAllowed', 'readsDenied', 'readsSliced',
+  'writesAllowed', 'writesDenied', 'glueExempted',
+  'researchDispatched', 'selfDispatched',
+  'dumpsBlocked', 'shellBypassBlocked', 'thrashBlocked', 'buildBlocked',
+  'routeFallbacks', 'directBypasses',
+  'estimatedBytesSaved',
+];
+
+function emptyRawCounters() {
+  const out = {};
+  for (const k of METRIC_COUNTER_KEYS) out[k] = 0;
+  return out;
+}
+
+function readMetricsFile(stateDir) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(stateDir, 'metrics.json'), 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return {
+      totals: parsed.totals && typeof parsed.totals === 'object' ? parsed.totals : {},
+      daily: parsed.daily && typeof parsed.daily === 'object' ? parsed.daily : {},
+      sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+function addCountersFromObject(target, src) {
+  if (!src || typeof src !== 'object') return;
+  for (const k of METRIC_COUNTER_KEYS) {
+    const v = Number(src[k]);
+    if (Number.isFinite(v) && v > 0) target[k] += v;
+  }
+}
+
+function deriveCountersFromDecisions(rows) {
+  const c = emptyRawCounters();
+  c.estimatedBytesSaved = estimateContextSavings(rows).savedBytes;
+  for (const r of rows) {
+    if (!r || typeof r !== 'object' || r.mode === 'shadow' || r.mode === 'off') continue;
+    if (r.hook === 'guard-read-file') {
+      if (r.action === 'pass') c.readsAllowed += 1;
+      else if (r.action === 'deny') c.readsDenied += 1;
+      else if (r.action === 'slice') c.readsSliced += 1;
+    } else if (r.hook === 'guard-write-file') {
+      if (r.action === 'pass') c.writesAllowed += 1;
+      else if (r.action === 'glue-exempt') {
+        c.writesAllowed += 1;
+        c.glueExempted += 1;
+      } else if (r.action === 'deny') {
+        c.writesDenied += 1;
+      }
+    } else if (r.hook === 'guard-subagent') {
+      if ((r.action === 'rewrite' || r.action === 'pass') && r.typeName) {
+        if (r.typeName === 'research') c.researchDispatched += 1;
+        else c.selfDispatched += 1;
+      }
+    } else if (r.hook === 'guard-command' && r.action === 'deny') {
+      if (r.rule === 'dump') c.dumpsBlocked += 1;
+      else if (r.rule === 'thrash-circuit-breaker') c.thrashBlocked += 1;
+      else if (r.rule === 'concurrent-full-build' || r.rule === 'build-mutex-busy') c.buildBlocked += 1;
+      else if (r.rule === 'shell-write-bypass' || r.rule === 'shell-write-conflict') {
+        c.shellBypassBlocked += 1;
+        c.writesDenied += 1;
+      } else if (r.rule === 'shell-read-bypass') {
+        c.shellBypassBlocked += 1;
+        c.readsDenied += 1;
+      }
+    } else if (r.hook === 'post-tool-use' && r.action === 'route-fallback') {
+      c.routeFallbacks += 1;
+    } else if (r.hook === 'pre-invocation' && r.action === 'direct-bypass') {
+      c.directBypasses += 1;
+    }
+  }
+  return c;
+}
+
+function mergeCounters(primary, fallback) {
+  const merged = emptyRawCounters();
+  for (const k of METRIC_COUNTER_KEYS) {
+    merged[k] = Math.max(Number(primary?.[k]) || 0, Number(fallback?.[k]) || 0);
+  }
+  return merged;
+}
+
+function finalizeBucket(raw) {
+  const c = emptyRawCounters();
+  addCountersFromObject(c, raw);
+  const totalOffloaded = c.researchDispatched + c.selfDispatched;
+  const estimatedTokensSaved = Math.round(c.estimatedBytesSaved / 4)
+    + c.researchDispatched * 2500
+    + c.selfDispatched * 4000;
+  const totalAllowed = c.readsAllowed + c.writesAllowed + c.researchDispatched + c.selfDispatched;
+  const totalDenied = c.readsDenied + c.writesDenied
+    + c.dumpsBlocked + c.shellBypassBlocked + c.thrashBlocked + c.buildBlocked;
+  const denom = totalAllowed + totalDenied;
+  const frictionRate = denom > 0 ? Math.round((totalDenied / denom) * 1000) / 10 : 0;
+  const frictionHint = denom >= 5 && frictionRate > 20;
+  return {
+    ...c,
+    totalOffloaded,
+    estimatedTokensSaved,
+    totalAllowed,
+    totalDenied,
+    frictionRate,
+    frictionHint,
+  };
+}
+
+export function summarizeTelemetry({ stateDir = STATE_DIR, days = 7, now = Date.now() } = {}) {
+  const safeDays = Math.max(1, Math.floor(Number(days) || 7));
+  const recentDayKeys = new Set();
+  for (let i = 0; i < safeDays; i += 1) {
+    recentDayKeys.add(new Date(now - i * 86400000).toISOString().slice(0, 10));
+  }
+
+  const metrics = readMetricsFile(stateDir);
+  const allRows = loadDecisions(stateDir, 0);
+  const recentRows = allRows.filter((r) => {
+    const t = Date.parse(r.ts);
+    return Number.isFinite(t) && recentDayKeys.has(new Date(t).toISOString().slice(0, 10));
+  });
+
+  const decTotals = deriveCountersFromDecisions(allRows);
+  const decRecent = deriveCountersFromDecisions(recentRows);
+
+  const mTotals = emptyRawCounters();
+  const mRecent = emptyRawCounters();
+  if (metrics) {
+    addCountersFromObject(mTotals, metrics.totals);
+    for (const dayKey of recentDayKeys) {
+      addCountersFromObject(mRecent, metrics.daily[dayKey]);
+    }
+  }
+
+  const totals = finalizeBucket(mergeCounters(mTotals, decTotals));
+  const recent7d = finalizeBucket(mergeCounters(mRecent, decRecent));
+
+  let latestConv = '';
+  let latestEntry = null;
+  let latestUpdatedAt = -1;
+  if (metrics) {
+    for (const [conv, entry] of Object.entries(metrics.sessions)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const updatedAt = Number(entry.updatedAt) || 0;
+      if (updatedAt >= latestUpdatedAt) {
+        latestUpdatedAt = updatedAt;
+        latestConv = conv;
+        latestEntry = entry;
+      }
+    }
+  }
+
+  const latestSession = latestEntry
+    ? {
+        conv: latestConv,
+        updatedAt: Math.max(0, latestUpdatedAt),
+        harness: String(latestEntry.harness || ''),
+        ...finalizeBucket(latestEntry),
+      }
+    : {
+        conv: '',
+        updatedAt: 0,
+        harness: '',
+        ...finalizeBucket(null),
+      };
+
+  return { days: safeDays, totals, recent7d, latestSession };
+}
+
+function printFrictionSummary(days) {
+  if (!fs.existsSync(path.join(STATE_DIR, 'metrics.json'))) return;
+  const summary = summarizeTelemetry({ stateDir: STATE_DIR, days });
+  const r = summary.recent7d;
+  console.log(`\n摩擦率与卸载概览 (近 ${summary.days} 天)：`);
+  console.log(`  拒绝率 (Friction Rate)：${r.frictionRate}%（放行 ${r.totalAllowed} / 拦截 ${r.totalDenied}）`);
+  console.log(`  胶水豁免：${r.glueExempted} 次；子代理卸载：${r.totalOffloaded} 次（research ${r.researchDispatched} / self ${r.selfDispatched}）`);
+}
+
 function printTierSummary(rows) {
   const stats = tierStats(rows);
   console.log('\n任务规模分档（Tier Summary）：');
@@ -175,8 +356,15 @@ export function runCli(args = process.argv) {
     process.exitCode = 1;
     return;
   }
+  const jsonMode = args.includes('--json');
   const since = Date.now() - days * 24 * 60 * 60 * 1000;
   const rows = loadDecisions(STATE_DIR, since);
+
+  if (jsonMode) {
+    const telemetry = summarizeTelemetry({ stateDir: STATE_DIR, days });
+    console.log(JSON.stringify({ ...telemetry, tierStats: tierStats(rows), rows: rows.length }, null, 2));
+    return;
+  }
 
   console.log(`\nPro-Flash 决策报告（最近 ${days} 天，已排除 doctor 自检）\n`);
 
@@ -184,6 +372,7 @@ export function runCli(args = process.argv) {
     console.log('  没有任何真实决策记录。');
     console.log('  可能是：还没在新会话里用过插件，或 Hook 未生效（请在维护工程运行 node scripts/doctor.mjs）。\n');
     printRoiSummary(rows);
+    printFrictionSummary(days);
     return;
   }
 
@@ -227,10 +416,15 @@ export function runCli(args = process.argv) {
   const shadow = rows.filter((r) => r.mode === 'shadow').length;
   if (shadow > 0) console.log(`其中 shadow 模式（只记录未生效）：${shadow} 条`);
 
+  printFrictionSummary(days);
+
   console.log('\n提示：在维护工程调整 scripts/guard-read-file.mjs 阈值并运行自检，再部署到安装目录。\n');
 }
 
-const isDirectRun = Boolean(process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url));
-if (isDirectRun) {
+function isMainModule() {
+  return Boolean(process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url));
+}
+
+if (isMainModule()) {
   runCli();
 }

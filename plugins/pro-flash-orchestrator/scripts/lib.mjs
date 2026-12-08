@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +35,11 @@ export const SPAWN_LOCK = path.join(STATE_DIR, 'last_spawn.lock');
 const SPAWN_TTL_MS = 10 * 60 * 1000;
 export const CAPABILITIES_FILE = path.join(STATE_DIR, 'capabilities.json');
 const CAPABILITIES_LOCK = `${CAPABILITIES_FILE}.lock`;
+export const BYPASS_TURN_FILE = path.join(STATE_DIR, 'bypass-turn.json');
+export const BYPASS_TURN_TTL_MS = 30 * 60 * 1000;
+export const METRICS_FILE = path.join(STATE_DIR, 'metrics.json');
+export const RUNTIME_STATUS_FILE = path.join(STATE_DIR, 'runtime-status.json');
+export const BUILD_LOCK_FILE = path.join(STATE_DIR, 'build.lock');
 export const UPDATE_CHECK_FILE = path.join(STATE_DIR, 'update-check.json');
 export const UPDATE_CHECK_TTL_MS = 4 * 60 * 60 * 1000;
 export const UPDATE_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
@@ -855,22 +860,57 @@ export function readTaskTierSetting(harness = process.env.PRO_HARNESS || HARNESS
   } catch { return { tier: 'auto' }; }
 }
 
-export function writeTaskTierSetting(value) {
-  const settings = checkedTaskTierSetting(value);
-  fs.mkdirSync(path.dirname(TASK_TIER_FILE), { recursive: true, mode: 0o700 });
-  const tmp = `${TASK_TIER_FILE}.${randomUUID()}.tmp`;
+export const ORCHESTRATOR_MODE_CHOICES = ['coexist', 'lite-full'];
+const ORCHESTRATOR_MODE_FILE = path.join(path.dirname(TASK_TIER_FILE), 'orchestrator-mode.json');
+
+function atomicWriteSettingsFile(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmp = `${filePath}.${randomUUID()}.tmp`;
   const fd = fs.openSync(tmp, 'wx', 0o600);
   try {
     try {
-      fs.writeFileSync(fd, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+      fs.writeFileSync(fd, JSON.stringify(data, null, 2) + '\n', 'utf8');
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
-    fs.renameSync(tmp, TASK_TIER_FILE);
+    fs.renameSync(tmp, filePath);
   } catch (error) {
     try { fs.unlinkSync(tmp); } catch { /* preserve the original error */ }
     throw error;
   }
-  return settings;
+  return data;
+}
+
+export function writeTaskTierSetting(value) {
+  const settings = checkedTaskTierSetting(value);
+  return atomicWriteSettingsFile(TASK_TIER_FILE, settings);
+}
+
+/** Panel "orchestrator mode" setting, stored beside task-tier.json. */
+export function readOrchestratorModeSetting(harness = process.env.PRO_HARNESS || HARNESS) {
+  try {
+    const file = !explicitStateDir && !isAgyHarness(harness)
+      ? path.join(STATE_DIR, 'orchestrator-mode.json')
+      : ORCHESTRATOR_MODE_FILE;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const mode = parsed && typeof parsed.mode === 'string' ? parsed.mode.trim().toLowerCase() : '';
+    return ORCHESTRATOR_MODE_CHOICES.includes(mode) ? mode : 'coexist';
+  } catch {
+    return 'coexist';
+  }
+}
+
+export function writeOrchestratorModeSetting(value) {
+  if (typeof value !== 'string' || !ORCHESTRATOR_MODE_CHOICES.includes(value)) {
+    throw new TypeError('Orchestrator mode must be coexist or lite-full');
+  }
+  return atomicWriteSettingsFile(ORCHESTRATOR_MODE_FILE, { mode: value });
+}
+
+export function resolveOrchestratorPolicy(env = process.env) {
+  const fromEnv = String((env && env.PRO_ORCHESTRATOR_MODE) || '').trim().toLowerCase();
+  if (ORCHESTRATOR_MODE_CHOICES.includes(fromEnv)) return fromEnv;
+  const fromSetting = readOrchestratorModeSetting();
+  return ORCHESTRATOR_MODE_CHOICES.includes(fromSetting) ? fromSetting : 'coexist';
 }
 
 const XL_KEYWORDS = /全仓|全仓库|整个仓库|迁移|批量|所有模块|全部模块|repo-wide|whole repo|migration|migrate|bulk|all modules/i;
@@ -995,11 +1035,52 @@ export function isHighRiskPath(file) {
     segment.split(/[._-]+/).some((token) => HIGH_RISK_SEGMENTS.has(token)));
 }
 
+/**
+ * Detect AGY native Orchestrator with session stickiness and coexist/lite-full policy.
+ */
+export function detectNativeOrchestrator(payload, state = null, { isNewUserTurn = false, env = process.env } = {}) {
+  const policy = resolveOrchestratorPolicy(env);
+  if (env && env.PRO_NATIVE_ORCHESTRATOR === '1') {
+    return { active: true, source: 'env-on', model: String(payload?.modelName || payload?.model || 'env'), policy };
+  }
+  if (env && env.PRO_NATIVE_ORCHESTRATOR === '0') {
+    return { active: false, source: 'env-off', model: '', policy };
+  }
+  const modelNameStr = String(payload?.modelName || '').trim();
+  const modelStr = String(payload?.model || '').trim();
+  if (/orchestrator/i.test(modelNameStr)) {
+    return { active: true, source: 'model', model: modelNameStr, policy };
+  }
+  if (/orchestrator/i.test(modelStr)) {
+    return { active: true, source: 'model', model: modelStr, policy };
+  }
+  const rawModel = modelNameStr || modelStr;
+  if (state?.nativeOrchestrator === true) {
+    if (
+      isNewUserTurn &&
+      rawModel &&
+      !/^auto$/i.test(rawModel) &&
+      !/(?:^|[^a-z])(?:hydrogen|flash|sonnet|haiku|mini)(?:$|[^a-z])/i.test(rawModel)
+    ) {
+      return { active: false, source: 'none', model: rawModel, policy };
+    }
+    return { active: true, source: 'session-sticky', model: state.nativeOrchestratorModel || rawModel || 'orchestrator', policy };
+  }
+  return { active: false, source: 'none', model: rawModel, policy };
+}
+
 /** Native Orchestrator owns dispatch and file-count policy; retain other guards. */
-export function isNativeOrchestrator(payload) {
-  return process.env.PRO_NATIVE_ORCHESTRATOR === '1' ||
-    /orchestrator/i.test(String(payload?.modelName || '')) ||
-    /orchestrator/i.test(String(payload?.model || ''));
+export function isNativeOrchestrator(payload, state = null) {
+  return detectNativeOrchestrator(payload, state).active;
+}
+
+export function isNativeWriteExempt(payload, state = null) {
+  return detectNativeOrchestrator(payload, state).active;
+}
+
+export function isNativeReadExempt(payload, state = null) {
+  const d = detectNativeOrchestrator(payload, state);
+  return d.active && d.policy === 'lite-full';
 }
 
 function splitArgsCommand(cmd) {
@@ -1496,6 +1577,361 @@ export function ensureStateDir() {
   }
 }
 
+export function isProtectedStateFile(filePath) {
+  const base = basenameOf(filePath);
+  return base === 'mode.json' || base === 'bypass-turn.json';
+}
+
+const DISARMED_BYPASS_TURN = Object.freeze({
+  armed: false,
+  armedAt: 0,
+  expiresAt: 0,
+  remainingMs: 0,
+  source: '',
+});
+
+export function readBypassTurn(now = Date.now()) {
+  try {
+    const data = JSON.parse(fs.readFileSync(BYPASS_TURN_FILE, 'utf8'));
+    const armedAt = Number(data && data.armedAt);
+    const ttlMs = Number(data && data.ttlMs);
+    if (!Number.isFinite(armedAt) || armedAt <= 0 || !Number.isFinite(ttlMs) || ttlMs <= 0) {
+      return { ...DISARMED_BYPASS_TURN };
+    }
+    const expiresAt = armedAt + ttlMs;
+    const remainingMs = expiresAt - now;
+    if (remainingMs <= 0) {
+      return { ...DISARMED_BYPASS_TURN };
+    }
+    return {
+      armed: true,
+      armedAt,
+      expiresAt,
+      remainingMs,
+      source: String((data && data.source) || ''),
+    };
+  } catch {
+    return { ...DISARMED_BYPASS_TURN };
+  }
+}
+
+export function armBypassTurn({ ttlMs = BYPASS_TURN_TTL_MS, source = 'panel', now = Date.now() } = {}) {
+  ensureStateDir();
+  const effectiveNow = Number.isFinite(Number(now)) && Number(now) > 0 ? Number(now) : Date.now();
+  const effectiveTtl = Number.isFinite(Number(ttlMs)) ? Number(ttlMs) : BYPASS_TURN_TTL_MS;
+  const effectiveSource = String(source || 'panel');
+  safeWriteFileSync(
+    BYPASS_TURN_FILE,
+    JSON.stringify({ armedAt: effectiveNow, ttlMs: effectiveTtl, source: effectiveSource }, null, 2)
+  );
+  return readBypassTurn(effectiveNow);
+}
+
+export function clearBypassTurn() {
+  try {
+    fs.unlinkSync(BYPASS_TURN_FILE);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      /* ignore */
+    }
+  }
+  return { armed: false };
+}
+
+export function consumeBypassTurn(convId = '', now = Date.now()) {
+  void convId;
+  const lockFile = `${BYPASS_TURN_FILE}.lock`;
+  ensureStateDir();
+  if (!acquireLock(lockFile, 1000)) {
+    return { consumed: false, source: '' };
+  }
+  try {
+    const state = readBypassTurn(now);
+    if (!state.armed) {
+      return { consumed: false, source: '' };
+    }
+    try {
+      fs.unlinkSync(BYPASS_TURN_FILE);
+    } catch {
+      /* ignore */
+    }
+    return { consumed: true, source: state.source };
+  } finally {
+    releaseLock(lockFile);
+  }
+}
+
+export function userRequestsDirect(payload) {
+  return /\[DIRECT\]/i.test(lastUserInput(payload));
+}
+
+function defaultMetrics(parsed) {
+  const p = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  return {
+    version: 1,
+    totals: p.totals && typeof p.totals === 'object' && !Array.isArray(p.totals) ? p.totals : {},
+    daily: p.daily && typeof p.daily === 'object' && !Array.isArray(p.daily) ? p.daily : {},
+    sessions: p.sessions && typeof p.sessions === 'object' && !Array.isArray(p.sessions) ? p.sessions : {},
+  };
+}
+
+export function readMetrics() {
+  try {
+    return defaultMetrics(JSON.parse(fs.readFileSync(METRICS_FILE, 'utf8')));
+  } catch {
+    return defaultMetrics(null);
+  }
+}
+
+export function recordMetric(delta = {}, { convId = '', now = Date.now() } = {}) {
+  ensureStateDir();
+  const lockFile = `${METRICS_FILE}.lock`;
+  if (!acquireLock(lockFile, 800)) return false;
+  try {
+    const metrics = readMetrics();
+    const dayKey = new Date(now).toISOString().slice(0, 10);
+    if (!metrics.daily[dayKey] || typeof metrics.daily[dayKey] !== 'object' || Array.isArray(metrics.daily[dayKey])) {
+      metrics.daily[dayKey] = {};
+    }
+    const conv8 = String(convId || '').trim().slice(0, 8);
+    if (conv8) {
+      if (!metrics.sessions[conv8] || typeof metrics.sessions[conv8] !== 'object' || Array.isArray(metrics.sessions[conv8])) {
+        metrics.sessions[conv8] = {};
+      }
+      metrics.sessions[conv8].updatedAt = now;
+      metrics.sessions[conv8].harness = HARNESS;
+    }
+    if (delta && typeof delta === 'object') {
+      for (const [k, v] of Object.entries(delta)) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+        metrics.totals[k] = (Number(metrics.totals[k]) || 0) + v;
+        metrics.daily[dayKey][k] = (Number(metrics.daily[dayKey][k]) || 0) + v;
+        if (conv8) {
+          metrics.sessions[conv8][k] = (Number(metrics.sessions[conv8][k]) || 0) + v;
+        }
+      }
+    }
+    const dayKeys = Object.keys(metrics.daily).sort();
+    if (dayKeys.length > 14) {
+      for (const oldKey of dayKeys.slice(0, dayKeys.length - 14)) {
+        delete metrics.daily[oldKey];
+      }
+    }
+    const sessEntries = Object.entries(metrics.sessions);
+    if (sessEntries.length > 50) {
+      sessEntries.sort((a, b) => (Number(b[1]?.updatedAt) || 0) - (Number(a[1]?.updatedAt) || 0));
+      const kept = {};
+      for (const [id, data] of sessEntries.slice(0, 50)) kept[id] = data;
+      metrics.sessions = kept;
+    }
+    return safeWriteFileSync(METRICS_FILE, JSON.stringify(metrics, null, 2));
+  } catch {
+    return false;
+  } finally {
+    releaseLock(lockFile);
+  }
+}
+
+function defaultRuntimeStatus(parsed) {
+  const p = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  return {
+    ...p,
+    orchestrator: p.orchestrator && typeof p.orchestrator === 'object' && !Array.isArray(p.orchestrator) ? p.orchestrator : null,
+    routeFallback: p.routeFallback && typeof p.routeFallback === 'object' && !Array.isArray(p.routeFallback) ? p.routeFallback : null,
+    updatedAt: Number(p.updatedAt) || 0,
+  };
+}
+
+export function readRuntimeStatus() {
+  try {
+    return defaultRuntimeStatus(JSON.parse(fs.readFileSync(RUNTIME_STATUS_FILE, 'utf8')));
+  } catch {
+    return defaultRuntimeStatus(null);
+  }
+}
+
+export function updateRuntimeStatus(mutatorOrPatch) {
+  ensureStateDir();
+  const lockFile = `${RUNTIME_STATUS_FILE}.lock`;
+  if (!acquireLock(lockFile, 1000)) return null;
+  try {
+    const current = readRuntimeStatus();
+    let next;
+    if (typeof mutatorOrPatch === 'function') {
+      next = mutatorOrPatch(current);
+      if (next === undefined) next = current;
+    } else if (mutatorOrPatch && typeof mutatorOrPatch === 'object' && !Array.isArray(mutatorOrPatch)) {
+      next = { ...current, ...mutatorOrPatch };
+    } else {
+      next = current;
+    }
+    const finalStatus = defaultRuntimeStatus({ ...next, updatedAt: Date.now() });
+    return safeWriteFileSync(RUNTIME_STATUS_FILE, JSON.stringify(finalStatus, null, 2)) ? finalStatus : null;
+  } catch {
+    return null;
+  } finally {
+    releaseLock(lockFile);
+  }
+}
+
+export function clearRouteFallbackStatus() {
+  updateRuntimeStatus({ routeFallback: null });
+  let clearedSessions = 0;
+  try {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    const files = fs.existsSync(SESSION_DIR) ? fs.readdirSync(SESSION_DIR) : [];
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue;
+      const fullPath = path.join(SESSION_DIR, file);
+      try {
+        const st = fs.statSync(fullPath);
+        if (st.mtimeMs < cutoff) continue;
+        const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || !parsed.routeFallback) continue;
+        const convId = file.slice(0, -5);
+        let didClear = false;
+        const updated = updateSession(convId, (s) => {
+          if (s.routeFallback !== null) {
+            s.routeFallback = null;
+            didClear = true;
+          }
+        });
+        if (updated && didClear) clearedSessions += 1;
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return { cleared: true, clearedSessions };
+}
+
+function isDeadOrCorruptLock(lockPath) {
+  try {
+    const owner = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    if (!owner || !Number.isInteger(owner.pid) || owner.pid <= 0) return true;
+    try {
+      process.kill(owner.pid, 0);
+      return false;
+    } catch (err) {
+      return Boolean(err && err.code === 'ESRCH');
+    }
+  } catch {
+    return true;
+  }
+}
+
+function isLockStale(lockPath, now, staleMs = 3000) {
+  const st = fs.statSync(lockPath);
+  if (now - st.mtimeMs > staleMs) return true;
+  return isDeadOrCorruptLock(lockPath);
+}
+
+function listLockFiles() {
+  const results = [];
+  for (const dir of [STATE_DIR, SESSION_DIR]) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      for (const file of fs.readdirSync(dir)) {
+        if (file.endsWith('.lock')) results.push(path.join(dir, file));
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return results;
+}
+
+function hasNonEmptyBatchClaims(parsed) {
+  const claims = parsed && parsed.batchFileClaims;
+  return Boolean(claims && typeof claims === 'object' && !Array.isArray(claims) && Object.keys(claims).length > 0);
+}
+
+export function inspectLocks(now = Date.now()) {
+  let totalLocks = 0;
+  let staleLocks = 0;
+  for (const lockPath of listLockFiles()) {
+    try {
+      const stale = isLockStale(lockPath, now, 3000);
+      totalLocks += 1;
+      if (stale) staleLocks += 1;
+    } catch {
+      /* ignore vanished lock */
+    }
+  }
+  const buildLockActive = fs.existsSync(BUILD_LOCK_FILE);
+  let activeBatchClaimsSessions = 0;
+  try {
+    if (fs.existsSync(SESSION_DIR)) {
+      for (const file of fs.readdirSync(SESSION_DIR)) {
+        if (!file.endsWith('.json')) continue;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(SESSION_DIR, file), 'utf8'));
+          if (hasNonEmptyBatchClaims(parsed)) activeBatchClaimsSessions += 1;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return { totalLocks, staleLocks, buildLockActive, activeBatchClaimsSessions };
+}
+
+export function cleanStaleLocks({ includeBatchClaims = false, forceAllClaims = false, forceStaleMs = 3000, now = Date.now() } = {}) {
+  let removedLocks = 0;
+  let remainingLocks = 0;
+  for (const lockPath of listLockFiles()) {
+    try {
+      if (isLockStale(lockPath, now, forceStaleMs)) {
+        try {
+          fs.unlinkSync(lockPath);
+          removedLocks += 1;
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') remainingLocks += 1;
+        }
+      } else {
+        remainingLocks += 1;
+      }
+    } catch {
+      /* ignore vanished lock */
+    }
+  }
+  let clearedClaimSessions = 0;
+  if (includeBatchClaims) {
+    try {
+      if (fs.existsSync(SESSION_DIR)) {
+        for (const file of fs.readdirSync(SESSION_DIR)) {
+          if (!file.endsWith('.json')) continue;
+          const fullPath = path.join(SESSION_DIR, file);
+          try {
+            const st = fs.statSync(fullPath);
+            const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+            if (!hasNonEmptyBatchClaims(parsed)) continue;
+            if (!forceAllClaims && now - st.mtimeMs <= 5 * 60 * 1000) continue;
+            const convId = file.slice(0, -5);
+            let cleared = false;
+            const updated = updateSession(convId, (s) => {
+              if (hasNonEmptyBatchClaims(s)) {
+                s.batchFileClaims = {};
+                cleared = true;
+              }
+            });
+            if (updated && cleared) clearedClaimSessions += 1;
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return { removedLocks, clearedClaimSessions, remainingLocks };
+}
+
 export function pruneStaleSessions() {
   try {
     ensureStateDir();
@@ -1503,13 +1939,13 @@ export function pruneStaleSessions() {
     const maxAgeMs = 14 * 24 * 60 * 60 * 1000;
     const files = fs.readdirSync(SESSION_DIR);
     for (const file of files) {
-      if (!file.endsWith('.json')) continue;
+      if (!file.endsWith('.json') && !file.endsWith('.lock')) continue;
       const fullPath = path.join(SESSION_DIR, file);
       try {
         const st = fs.statSync(fullPath);
-        if (now - st.mtimeMs > maxAgeMs) {
-          fs.unlinkSync(fullPath);
-        }
+        if (now - st.mtimeMs <= maxAgeMs) continue;
+        if (file.endsWith('.lock') && !isDeadOrCorruptLock(fullPath)) continue;
+        fs.unlinkSync(fullPath);
       } catch {
         /* ignore */
       }
@@ -1559,7 +1995,7 @@ export function isExemptPath(file, payload) {
     const normFile = path.resolve(file);
     const rel = path.relative(normState, normFile);
     if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
-      if (basenameOf(file) === 'mode.json') return false;
+      if (isProtectedStateFile(file)) return false;
       return true;
     }
   } catch {
@@ -1626,7 +2062,23 @@ export function logDecision(entry) {
     };
     try {
       const st = fs.statSync(LOG_FILE);
-      if (st.size > MAX_LOG_BYTES) fs.renameSync(LOG_FILE, path.join(STATE_DIR, 'decisions.1.jsonl'));
+      if (st.size > MAX_LOG_BYTES) {
+        const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+        const hex = randomBytes(2).toString('hex');
+        fs.renameSync(LOG_FILE, path.join(STATE_DIR, `decisions.archive-${stamp}-${hex}.jsonl`));
+        const archives = fs.readdirSync(STATE_DIR)
+          .filter((f) => /^decisions\.archive-.*\.jsonl$/.test(f))
+          .map((f) => {
+            const p = path.join(STATE_DIR, f);
+            let mtimeMs = 0;
+            try { mtimeMs = fs.statSync(p).mtimeMs; } catch { /* ignore */ }
+            return { name: f, path: p, mtimeMs };
+          })
+          .sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.name.localeCompare(a.name));
+        for (const old of archives.slice(5)) {
+          try { fs.unlinkSync(old.path); } catch { /* ignore */ }
+        }
+      }
     } catch {
       /* first write */
     }
@@ -1636,6 +2088,28 @@ export function logDecision(entry) {
   }
 }
 
+function extractInjectStepsText(injectSteps) {
+  if (!Array.isArray(injectSteps) || injectSteps.length === 0) return '';
+  const parts = [];
+  for (const step of injectSteps) {
+    if (!step || typeof step !== 'object') continue;
+    if (typeof step.ephemeralMessage === 'string' && step.ephemeralMessage.trim()) {
+      parts.push(step.ephemeralMessage.trim());
+    } else if (step.systemMessage && typeof step.systemMessage === 'object') {
+      const sysMsg =
+        typeof step.systemMessage.systemMessage === 'string' &&
+        step.systemMessage.systemMessage.trim()
+          ? step.systemMessage.systemMessage.trim()
+          : step.systemMessage.renderInfo &&
+              typeof step.systemMessage.renderInfo.markdown === 'string'
+            ? step.systemMessage.renderInfo.markdown.trim()
+            : '';
+      if (sysMsg) parts.push(sysMsg);
+    }
+  }
+  return parts.join('\n\n');
+}
+
 export function translateOutput(obj) {
   if (HARNESS !== 'claude' && HARNESS !== 'codex') {
     return obj;
@@ -1643,7 +2117,20 @@ export function translateOutput(obj) {
 
   const out = obj && typeof obj === 'object' ? obj : {};
   const ctx = CTX && typeof CTX === 'object' ? CTX : {};
-  const eventName = String(ctx.hook_event_name || '');
+  const eventName = String(ctx.hook_event_name || ctx.hookEventName || '');
+  if (eventName === 'PostToolUse') {
+    const parts = [];
+    if (typeof out.additionalContext === 'string' && out.additionalContext.trim()) {
+      parts.push(out.additionalContext.trim());
+    }
+    const stepsText = extractInjectStepsText(out.injectSteps);
+    if (stepsText) parts.push(stepsText);
+    const additionalContext = parts.join('\n\n');
+    return additionalContext
+      ? { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext } }
+      : {};
+  }
+
   const isPreToolUse =
     eventName === 'PreToolUse' ||
     out.decision === 'deny' ||
@@ -1724,33 +2211,14 @@ export function translateOutput(obj) {
     return {};
   }
 
-  if (Array.isArray(out.injectSteps) && out.injectSteps.length > 0) {
-    const parts = [];
-    for (const step of out.injectSteps) {
-      if (!step || typeof step !== 'object') continue;
-      if (typeof step.ephemeralMessage === 'string' && step.ephemeralMessage.trim()) {
-        parts.push(step.ephemeralMessage.trim());
-      } else if (step.systemMessage && typeof step.systemMessage === 'object') {
-        const sysMsg =
-          typeof step.systemMessage.systemMessage === 'string' &&
-          step.systemMessage.systemMessage.trim()
-            ? step.systemMessage.systemMessage.trim()
-            : step.systemMessage.renderInfo &&
-                typeof step.systemMessage.renderInfo.markdown === 'string'
-              ? step.systemMessage.renderInfo.markdown.trim()
-              : '';
-        if (sysMsg) parts.push(sysMsg);
-      }
-    }
-    const text = parts.join('\n\n');
-    if (text) {
-      return {
-        hookSpecificOutput: {
-          hookEventName: eventName || 'UserPromptSubmit',
-          additionalContext: text,
-        },
-      };
-    }
+  const text = extractInjectStepsText(out.injectSteps);
+  if (text) {
+    return {
+      hookSpecificOutput: {
+        hookEventName: eventName || 'UserPromptSubmit',
+        additionalContext: text,
+      },
+    };
   }
 
   return {};
@@ -1865,6 +2333,7 @@ export function sessionExists(conversationId) {
 }
 
 function defaultSession(extra = {}) {
+  const p = extra && typeof extra === 'object' && !Array.isArray(extra) ? extra : {};
   return {
     currentBatchSpawns: 0,
     currentBatchResearchSpawns: 0,
@@ -1875,7 +2344,19 @@ function defaultSession(extra = {}) {
     auditPendingWakeup: false,
     subagentCommands: [],
     activeSubagents: [],
-    ...(extra && typeof extra === 'object' ? extra : {}),
+    ...p,
+    nativeOrchestrator: Boolean(p.nativeOrchestrator || false),
+    nativeOrchestratorSource: p.nativeOrchestratorSource || 'none',
+    nativeOrchestratorModel: p.nativeOrchestratorModel || '',
+    orchestratorPolicy: p.orchestratorPolicy || 'coexist',
+    directBypassTurn: Number(p.directBypassTurn || 0) || 0,
+    budgetWriteWarnedTurn: Number(p.budgetWriteWarnedTurn || 0) || 0,
+    budgetReadWarnedTurn: Number(p.budgetReadWarnedTurn || 0) || 0,
+    glueLinesByFile: p.glueLinesByFile && typeof p.glueLinesByFile === 'object' && !Array.isArray(p.glueLinesByFile) ? p.glueLinesByFile : {},
+    routeFallback: p.routeFallback && typeof p.routeFallback === 'object' && !Array.isArray(p.routeFallback) ? p.routeFallback : null,
+    routeFallbackWarnedTurn: Number(p.routeFallbackWarnedTurn || 0) || 0,
+    consecutiveFailedCmds: Number(p.consecutiveFailedCmds || 0) || 0,
+    suggestEscalate: Boolean(p.suggestEscalate || false),
   };
 }
 

@@ -19,9 +19,9 @@ import {
   detectHarness,
   getHarness,
   currentMode,
+  detectNativeOrchestrator,
   economicAgyModel,
   getArgs,
-  isNativeOrchestrator,
   isSubAgent,
   lastUserInput,
   logDecision,
@@ -30,6 +30,7 @@ import {
   readPayload,
   readCapabilities,
   readSession,
+  recordMetric,
   setContext,
   targetWorkerModel,
   tierLimits,
@@ -90,7 +91,9 @@ function contractFor(typeName, payload, isMulti = false) {
     '| 文件绝对路径 | 起止行号 | 核心变更 | 自检命令与结果 |\n\n' +
     '【多代理并发安全与边界红线】\n' +
     '1. 文件互斥红线：专属写入范围与只读参考范围隔离，仅允许修改指派给你的专属文件，严禁越界修改其他代理负责的文件；\n' +
-    '2. 精准局部测试红线：自检验证仅运行针对修改模块的单文件局部测试，禁止全量构建或全工程回归测试，避免进程冲突与磁盘 I/O 踩踏。' + link
+    '2. 精准局部测试红线：自检验证仅运行针对修改模块的单文件局部测试，禁止全量构建或全工程回归测试，避免进程冲突与磁盘 I/O 踩踏。\n\n' +
+    '【遇阻升级协议 [ESCALATE]】\n' +
+    '连续 2 次验证失败或发现架构/接口（含 [SHARED-BRIEF]）假设与代码冲突时立即停止重试，按 5 项回报：阻塞点 | 失败命令 | 最后20行关键报错 | 已修改文件清单 | 建议架构调整方案。' + link
   );
 }
 
@@ -150,6 +153,8 @@ function decide() {
   }
 
   let admittedResearchSpawns = 0;
+  let currentState = null;
+  let orch = { active: false };
 
   if (!sub) {
     if (tool === INVOKE) {
@@ -161,6 +166,8 @@ function decide() {
 
       const updated = updateSession(convId, (state) => {
         const now = Date.now();
+        const orchInState = detectNativeOrchestrator(payload, state);
+        orch = orchInState;
         const userInput = lastUserInput(payload).trim();
         const turnKey = String(payload.turn_id || payload.turnId || state.userTurnSequence || '');
         const isNewBatch = state.spawnTurnKey !== turnKey ||
@@ -186,7 +193,8 @@ function decide() {
 
         // Only implementation dispatches (non-research) consume a turn batch;
         // research→self must not be blocked by batch=1 on S/M tiers.
-        if (!isDoctor && typeName !== 'research' && limits && !batchHasSelf &&
+        // Native orchestrator owns multi-wave batch cadence while keeping fanoutCap.
+        if (!isDoctor && !orchInState.active && typeName !== 'research' && limits && !batchHasSelf &&
             state.batchStarted && Number(state.batchesUsed || 1) >= limits.batches) {
           quotaDeny = true;
           denyReason =
@@ -243,6 +251,7 @@ function decide() {
         return mode === 'enforce' ? { decision: 'deny', reason } : ALLOW;
       }
 
+      currentState = updated;
       if (quotaDeny) {
         logDecision({ hook: 'guard-subagent', tool, action: mode === 'enforce' ? 'deny' : 'would-deny', mode, reason: denyReason });
         return mode === 'enforce' ? { decision: 'deny', reason: denyReason } : ALLOW;
@@ -283,7 +292,7 @@ function decide() {
     const currentModel = String((payload && payload.modelName) || '').toLowerCase();
 
     let targetModel;
-    if (isNativeOrchestrator(payload)) {
+    if (orch.active) {
       if (agyEnum && lower === 'pro' && !forced) targetModel = economicAgyModel(payload);
     } else if (!forced || agyEnum) {
       const preferred = targetWorkerModel(harness, typeName, payload);
@@ -291,6 +300,26 @@ function decide() {
       // the old pass-through for genuine force requests (including host IDs).
       if (!forced || (preferred === 'pro' && lower !== 'pro')) targetModel = preferred;
     }
+
+    const desiredModel = targetModel || model;
+    const explicitPro = forced && (lower === 'pro' || targetModel === 'pro');
+    if (
+      !orch.active &&
+      !explicitPro &&
+      currentState?.routeFallback?.active &&
+      currentState.routeFallback.to === 'inherit' &&
+      desiredModel.toLowerCase() !== 'inherit'
+    ) {
+      logDecision({
+        hook: 'guard-subagent',
+        action: 'route-fallback-applied',
+        mode,
+        from: desiredModel || '(missing)',
+        to: 'inherit',
+      });
+      targetModel = 'inherit';
+    }
+
     if (targetModel && (lower !== targetModel.toLowerCase() || args.Model !== targetModel)) {
       overwrite.Model = targetModel;
     }
@@ -298,6 +327,12 @@ function decide() {
     const isMulti = typeName === 'research' && (admittedResearchSpawns > 1 || /\[MULTI-RESEARCH\]/i.test(prompt));
     const nextPrompt = promptKey ? appendContract(prompt, contractFor(typeName, payload, isMulti)) : null;
     if (nextPrompt) overwrite[promptKey] = nextPrompt;
+
+    const convId = String((payload && payload.conversationId) || '');
+    recordMetric(
+      typeName === 'research' ? { researchDispatched: 1 } : { selfDispatched: 1 },
+      { convId },
+    );
 
     if (Object.keys(overwrite).length > 0) {
       logDecision({
